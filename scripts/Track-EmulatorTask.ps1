@@ -2,7 +2,7 @@
 param(
     [int]$TaskId = 456,
     [switch]$Loop,
-    [int]$IntervalSeconds = 30,
+    [ValidateRange(1, 3600)][int]$IntervalSeconds = 30,
     [string]$MysqlContainer = 'mysql8',
     [string]$RedisContainer = 'redis'
 )
@@ -19,7 +19,7 @@ function Get-TaskRow {
 }
 
 function Get-RecentLogs {
-    $sql = "SELECT id,create_time,type,dev_id,LEFT(runing_detail,120) FROM run_log WHERE douyinId=(SELECT douyin_id FROM video_tags WHERE id=$TaskId) ORDER BY id DESC LIMIT 5"
+    $sql = "SELECT l.id,l.create_time,l.type,l.dev_id,l.runing_detail FROM run_log l JOIN video_tags t ON t.id=$TaskId AND BINARY l.douyinId=BINARY t.douyin_id AND BINARY l.dev_id=BINARY t.dev_id ORDER BY l.id DESC LIMIT 5"
     docker exec -e "MYSQL_PWD=$mysqlPassword" $MysqlContainer mysql --default-character-set=utf8mb4 -uroot phone -e $sql
 }
 
@@ -29,7 +29,10 @@ function Get-DeviceLock {
 }
 
 function Get-PortState {
-    foreach ($port in @(5068, 5668, 4725, 8099)) {
+    $adbAdvisedPort = if ($env:ADB_SERVER_PORT) { [int]$env:ADB_SERVER_PORT } else { 5037 }
+    $emulatorIndex = if ($env:LDPLAYER_INSTANCE_INDEX) { [int]$env:LDPLAYER_INSTANCE_INDEX } else { 0 }
+    $appiumAdvisedPort = if ($env:APPIUM_URL) { ([uri]$env:APPIUM_URL).Port } else { 4725 }
+    foreach ($port in @($adbAdvisedPort, (5555 + 2 * $emulatorIndex), $appiumAdvisedPort, 8099, 5566)) {
         $listener = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
         if ($listener) { "  $port LISTEN pid=$($listener[0].OwningProcess)" }
         else { "  $port not listening" }

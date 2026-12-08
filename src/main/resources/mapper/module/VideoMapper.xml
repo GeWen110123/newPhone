@@ -7,6 +7,11 @@
         select count(distinct uid) from video where douyin_id = #{douyinId}
     </select>
 
+    <!-- 「前六条」封顶专用：按行数统计，宁可多算（重复行也算）也不能少算，否则会突破 6 条上限。 -->
+    <select id="countVideosStrict" resultType="long">
+        select count(*) from video where trim(douyin_id) = trim(#{douyinId})
+    </select>
+
     <resultMap type="Video" id="VideoResult">
         <result property="id" column="id"/>
         <result property="uid" column="uid"/>

@@ -14,6 +14,7 @@ public interface AddressVideoMapper
 {
     int updateCrawledAddressVideo(AddressVideo video);
     long countAddressVideos(@Param("address") String address);
+    List<AddressVideo> selectCrawledVideosAtAddress(@Param("address") String address);
 
     /**
      * 查询地址视频总

@@ -1,6 +1,7 @@
 package com.phone.module.mapper;
 
 import java.util.List;
+import org.apache.ibatis.annotations.Param;
 import com.phone.module.domain.Video;
 
 /**
@@ -12,6 +13,15 @@ import com.phone.module.domain.Video;
 public interface VideoMapper 
 {
     long countVideos(String douyinId);
+
+    /**
+     * "前六条"封顶专用的严格计数：按行数统计（不按 uid 去重），并忽略两侧空白。
+     *
+     * <p>countVideos 用 {@code count(distinct uid)}，一旦库里存在同一 uid 的多行，
+     * 或 douyin_id 带了空格，算出来的"已入库条数"会偏小，封顶就形同虚设
+     * （实测有账号一路涨到 18、25 条）。封顶判断宁可多算不可少算，所以单独开一个。</p>
+     */
+    long countVideosStrict(@Param("douyinId") String douyinId);
     /**
      * 查询video
      * 

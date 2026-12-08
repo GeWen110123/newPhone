@@ -6,10 +6,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phone.adb.AccountInfoFetcherVoid;
 import com.phone.adb.AndroidCollector;
 import com.phone.adb.CrawlBatch;
+import com.phone.adb.DouyinAppCrashedException;
 import com.phone.adb.DouyinAddressCrawler;
 import com.phone.adb.DouyinCrawler;
+import com.phone.adb.DeviceHealthGuard;
+import com.phone.adb.DouyinLoginRequiredException;
+import com.phone.adb.DouyinNotReadyException;
 import com.phone.adb.EmulatorRuntime;
 import com.phone.adb.PlaceMockLocationHelper;
+import com.phone.adb.SearchThrottledException;
 import com.phone.adb.XPathRegistry;
 import com.phone.common.utils.StringUtils;
 import com.phone.module.domain.*;
@@ -34,6 +39,28 @@ import java.util.logging.Logger;
 public class DouyinVideoService {
 
     private static final Logger logger = Logger.getLogger(DouyinVideoService.class.getName());
+
+    /**
+     * 任务完成判定是否只看"已保存条数 vs 页面作品数"。
+     *
+     * <p>默认 true（用户口径）。抖音角标里的评论数包含折叠/已删除/仅好友可见，
+     * 实际能采到的条目天然少于角标，用"每条数据都齐全"当门槛会让已经采干净的任务
+     * 永远停在待执行、反复重试。需要严格核验的场合设 {@code DOUYIN_COMPLETE_BY_COUNT=false}。</p>
+     */
+    private static final boolean COMPLETE_BY_COUNT = flag("DOUYIN_COMPLETE_BY_COUNT", true);
+
+    /** 「前六条」任务的条数上限：人员任务最多采主页前 6 个作品。 */
+    private static final int FIRST_SIX_LIMIT = 6;
+
+    private static boolean flag(String name, boolean fallback) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) value = System.getenv(name);
+        if (value == null || value.isBlank()) return fallback;
+        String v = value.trim().toLowerCase();
+        if ("true".equals(v) || "1".equals(v) || "yes".equals(v) || "on".equals(v)) return true;
+        if ("false".equals(v) || "0".equals(v) || "no".equals(v) || "off".equals(v)) return false;
+        return fallback;
+    }
 
     @Autowired
     private IVideoTagsService videoTagsService;
@@ -77,6 +104,7 @@ public class DouyinVideoService {
             if (result instanceof CrawlBatch) {
                 tags.setStatus("0");
                 tags.setRunNum(Math.max(0L, (tags.getRunNum() == null ? 1L : tags.getRunNum()) - 1L));
+                DeviceHealthGuard.recordSuccess(devId);
                 runLog.setRuningDetail(accountName + "本轮已保存=" + result.size() + "，让出设备处理排队任务，稍后继续");
                 logger.info(runLog.getRuningDetail());
                 return;
@@ -86,19 +114,67 @@ public class DouyinVideoService {
             List<Account> accounts = accountService.selectAccountList(query);
             int expected = accounts.isEmpty() ? 0 : getUserWorksCount(accounts.get(0).getJsonString());
             String options = tags.getTags() == null ? "" : tags.getTags();
-            long saved;
-            if (options.contains("地址") || options.contains("附近") || options.contains("综合视频")) {
-                saved = addressVideoService.countAddressVideos(accountName);
-            } else {
-                saved = videoService.countVideos(accountName);
-                if (options.contains("前六条") && expected > 0) expected = Math.min(expected, 6);
-            }
-            // Unknown counts and partial runs must never be reported as successful.
-            boolean complete = expected > 0 && saved >= expected;
+            boolean searchTarget = options.contains("地址") || options.contains("附近") || options.contains("综合视频");
+            boolean firstSixTask = !searchTarget && options.contains("前六条");
+            if (firstSixTask && expected > 0) expected = Math.min(expected, 6);
+            long saved = searchTarget ? addressVideoService.countAddressVideos(accountName)
+                    : videoService.countVideos(accountName);
+            // 主页作品数没解析出来（works_count=0/缺失）时，前六条按 6 条封顶兜底：
+            // 否则 expected 恒为 0，canVerify 永远 false，采满 6 条也会被判"未确认完整"，
+            // 每轮重试都白跑一次（cxldb001 task=472 就是这么卡住的）。
+            if (firstSixTask && expected <= 0 && saved >= FIRST_SIX_LIMIT) expected = FIRST_SIX_LIMIT;
+            boolean canVerify = expected > 0 && saved >= expected;
+            long verified = canVerify ? (searchTarget ? countCompleteAddressVideos(accountName, options)
+                    : countCompleteAccountVideos(accountName, options)) : 0;
+            boolean verifiedEnough = canVerify && verified >= expected;
+            // 完成判定口径（用户 2026-12-07 明确）：**人员任务条数和页面作品数一致就是已完成**。
+            // 例：dyee1odajsyy 页面只有 2 条作品、库里也存了 2 条，评论 36/38（抖音显示
+            // "暂时没有更多了"，剩下 2 条是折叠/已删除/仅好友可见），核验永远差 2 条，
+            // 任务就一直卡在待执行，每次重试还要重新搜索这个人，把搜索配额烧穿。
+            // 注意范围：只放宽「人员/前六条」任务；地址/综合视频任务的核验必须保留——
+            // 那里的核验用来发现"条数够了但评论大面积缺失"（见 rowCountDoesNotHideMissingComments）。
+            boolean complete = (searchTarget || !COMPLETE_BY_COUNT) ? verifiedEnough : canVerify;
+            // 走到这里说明设备与抖音都正常，解除熔断计数。
+            DeviceHealthGuard.recordSuccess(devId);
             tags.setStatus(complete ? "2" : "3");
+            String verifyNote = !canVerify ? "待核验"
+                    : verified + "/" + expected + (verifiedEnough ? "" : "（差 " + (expected - verified)
+                    + " 条，多为折叠/已删除/仅好友可见评论）");
             runLog.setRuningDetail(accountName + "本轮新增=" + result.size() + "，已保存=" + saved
-                    + "，页面目标=" + expected + (complete ? "，采集完成" : "，未确认完整，等待重试"));
+                    + "，已核验=" + verifyNote
+                    + "，页面目标=" + expected + (complete
+                    ? (verifiedEnough ? "，采集完成" : "，条数已达标，采集完成")
+                    : "，未确认完整，等待重试"));
             logger.info("采集结果 task=" + tags.getId() + " device=" + devId + " " + runLog.getRuningDetail());
+        } catch (DouyinLoginRequiredException e) {
+            tags.setStatus("3");
+            if (tags.getRunNum() != null && tags.getRunNum() > 0) {
+                tags.setRunNum(tags.getRunNum() - 1L);
+            }
+            runLog.setRuningDetail(accountName + "采集中断：" + e.getMessage());
+            logger.warning("task=" + tags.getId() + " device=" + devId + " " + e.getMessage());
+        } catch (DouyinAppCrashedException e) {
+            // 抖音进程崩溃（雷电 houdini 翻译层 SIGSEGV）：不是账号的问题，但也不能抵消重试次数，
+            // 否则崩溃循环里会被无限重发。这里如实记一次失败，交给 5 分钟回收规则降频重试。
+            tags.setStatus("3");
+            DeviceHealthGuard.recordFailure(devId, "抖音崩溃");
+            runLog.setRuningDetail(accountName + "采集中断：" + e.getMessage());
+            logger.warning("task=" + tags.getId() + " device=" + devId + " " + e.getMessage());
+        } catch (DouyinNotReadyException e) {
+            // 抖音没回到首页（卡在启动闪屏/界面读不到/停在其它页面）：属于设备环境问题，
+            // 不是账号的问题，也不抵消重试次数，靠 5 分钟回收规则降频重试。
+            tags.setStatus("3");
+            DeviceHealthGuard.recordFailure(devId, "抖音首页未就绪");
+            runLog.setRuningDetail(accountName + "采集中断：" + e.getMessage());
+            logger.warning("task=" + tags.getId() + " device=" + devId + " " + e.getMessage());
+        } catch (SearchThrottledException e) {
+            // 搜索风控：本轮不做任何搜索，退回待执行并抵消本次重试计数，冷却结束后再跑。
+            tags.setStatus("3");
+            if (tags.getRunNum() != null && tags.getRunNum() > 0) {
+                tags.setRunNum(tags.getRunNum() - 1L);
+            }
+            runLog.setRuningDetail(accountName + "搜索已暂停：" + e.getMessage());
+            logger.warning("task=" + tags.getId() + " device=" + devId + " " + e.getMessage());
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             tags.setStatus("3");
@@ -112,6 +188,62 @@ public class DouyinVideoService {
                 deviceLeases.release(lockKey, token);
             }
         }
+    }
+
+    private long countCompleteAddressVideos(String address, String options) {
+        return addressVideoService.selectCrawledVideosAtAddress(address).stream()
+                .filter(video -> StringUtils.isNotBlank(video.getUid()))
+                .filter(video -> AccountInfoFetcherVoid.hasRequiredAddressData(video, options))
+                .map(AddressVideo::getUid).distinct().count();
+    }
+
+    private long countCompleteAccountVideos(String name, String options) {
+        Video query = new Video();
+        query.setDouyinId(name);
+        boolean firstSix = options.contains("前六条");
+        return videoService.selectVideoList(query).stream()
+                .filter(video -> StringUtils.isNotBlank(video.getUid()))
+                .filter(video -> !firstSix || (video.getVideoIndex() != null
+                        && video.getVideoIndex() >= 1 && video.getVideoIndex() <= 6))
+                .filter(video -> AccountInfoFetcherVoid.hasRequiredVideoData(video, options))
+                .map(Video::getUid).distinct().count();
+    }
+
+    /**
+     * 「前六条」任务是否已经没有任何要采的东西了。
+     *
+     * <p>判定口径与收尾时的 {@code complete} 完全一致，避免"提前跳过"和"最终核验"两套标准打架：
+     * 页面目标（作品数，封顶 6）、已保存、已核验三个数都要满足，且页面目标必须已知（&gt;0），
+     * 否则收尾时 {@code canVerify} 为 false，任务会被置回待执行，变成每次都白跑一遍。
+     * 作品本身不足 6 条的账号（例如只有 2 条）不在这里拦，交给正常流程采完再判完成。</p>
+     */
+    private boolean firstSixAlreadyComplete(String accountName, String options) {
+        if (!options.contains("前六条")) return false;
+        // 地址/综合视频任务走另一条链路，不受前六条限制。
+        if (options.contains("地址") || options.contains("附近") || options.contains("综合视频")) return false;
+        Account query = new Account();
+        query.setDouyinId(accountName);
+        List<Account> accounts = accountService.selectAccountList(query);
+        int expected = accounts.isEmpty() ? 0 : getUserWorksCount(accounts.get(0).getJsonString());
+        // 两个口径都要满足：收尾时用的是去重计数，提前跳过时按严格计数判断更宽松，
+        // 只满足一个就会出现"每次都跳过、却永远判不成完成"的空转。
+        long savedStrict = videoService.countVideosStrict(accountName);
+        long saved = videoService.countVideos(accountName);
+        if (expected > 0) {
+            expected = Math.min(expected, FIRST_SIX_LIMIT);
+        } else if (savedStrict >= FIRST_SIX_LIMIT) {
+            // 主页作品数没解析出来时，前六条按 6 条封顶兜底，避免已采满还每轮重试。
+            expected = FIRST_SIX_LIMIT;
+        } else {
+            return false;
+        }
+        if (savedStrict < expected || saved < expected) return false;
+        long verified = countCompleteAccountVideos(accountName, options);
+        // 与收尾判定保持一致：默认只看条数（COMPLETE_BY_COUNT），只有切到严格模式才要求核验也达标。
+        if (!COMPLETE_BY_COUNT && verified < expected) return false;
+        logger.info("「前六条」已采满（已保存=" + saved + "，已核验=" + verified
+                + "，页面目标=" + expected + "），跳过设备采集直接结束 task=" + accountName);
+        return true;
     }
 
     public static int getRealWorksCount(String jsonString) {
@@ -148,15 +280,23 @@ public class DouyinVideoService {
         AndroidDriver<MobileElement> driver = null;
         tags = tags == null ? "" : tags;
 
+        // 「前六条」已经采满而且数据都齐了：连设备都不用碰，直接返回空结果结束。
+        // 之前这种情况仍要搜索一次、点进主页、再一个个点开作品确认"已存在"，
+        // 一个任务白烧 40~90 秒搜索配额和一次主页访问，用户看到的就是
+        // "「前六条」名额已满，跳过新作品…" 反复刷屏。
+        if (firstSixAlreadyComplete(accountName, tags)) {
+            return new ArrayList<>();
+        }
+
         try {
             AndroidCollector collector = AndroidCollector.current();
             if (!collector.isOnline(devId)) {
                 throw new IllegalStateException(EmulatorRuntime.isEmulatorSerial(devId)
-                        ? "模拟器未在线或未授权，请先运行 ./run-d3.ps1 启动 D3 实例: " + devId
+                        ? "模拟器未在线或未授权，请先运行 ./run-ldplayer.ps1 启动雷电实例: " + devId
                         : "设备未在线或未授权: " + devId);
             }
             int retryCount = 0;
-            while (retryCount < 3) { // 最多重试3次
+            while (retryCount < 3) { // 最多重试3次：仅对会话创建的瞬时失败有效
                 try {
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("驱动创建已取消");
                     retryCount++;
@@ -167,11 +307,15 @@ public class DouyinVideoService {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException("驱动创建已取消", e);
                     }
+                    // Appium 未启动/端口不通、设备离线都属于确定性问题，重试只会白等 4 秒。
+                    if (e instanceof java.io.IOException) {
+                        throw new IllegalStateException("驱动创建失败: " + e.getMessage(), e);
+                    }
                     if (retryCount >= 3) {
-                        throw new RuntimeException("驱动创建失败（已重试3次）", e);
+                        throw new RuntimeException("驱动创建失败（已重试3次）: " + e.getMessage(), e);
                     }
                     logger.warning("驱动连接失败，将重试 device=" + devId + " attempt=" + retryCount
-                            + " error=" + e.getClass().getSimpleName());
+                            + " error=" + e.getClass().getSimpleName() + ": " + e.getMessage());
                     Thread.sleep(2000);
                 }
             }
@@ -251,13 +395,13 @@ public class DouyinVideoService {
 
                     Map<String, Object> result = buildComprehensiveVideoAccountInfo(accountName, workesCount);
                     douyinTaskService.storeAccountAsync(devId, accountName, result, tags);
+
+                    // 统计到底后原地回滚到列表顶部，不再重新搜索：重复搜索是搜索风控的主要来源。
+                    scrollSearchBackToTop(driver, videoCountResult[1]);
                 } else {
                     logger.info("使用已保存的综合视频数量: " + workesCount);
                 }
 
-                driver.navigate().back();
-                Thread.sleep(1000);
-                if (!crawler.searchAndEnterVideoTab(accountName)) return null;
                 Thread.sleep(800); // 页面稳定
 
                 if (!clickFirstSearchVideoIfPresent(driver)) {
@@ -327,10 +471,11 @@ public class DouyinVideoService {
                 return fetcher.recordAllVideosAndComments(devId, accountName, tags);
             }
 
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            logger.log(java.util.logging.Level.SEVERE, "crawlSingleAccount 失败 device=" + devId, e);
-            return null;
+            throw new IllegalStateException("采集过程异常: " + e.getMessage(), e);
         } finally {
             // ========== 修复：优雅关闭驱动，避免端口残留 ==========
             closeDriverQuietly(driver);
@@ -621,11 +766,27 @@ public class DouyinVideoService {
             }
 
             swipeCount++;
-            sleepQuietly(1000);
+            sleepQuietly(900 + (long) (Math.random() * 600));
         }
 
         collectVisibleSearchVideos(driver, videoSigns);
         return new int[]{videoSigns.size(), swipeCount};
+    }
+
+    /**
+     * 统计到底后把搜索结果列表滚回顶部：逆向下滑与上滑相同的次数即可。
+     *
+     * <p>原先的实现是"返回 → 重新搜索一次"，同一任务内连续两次搜索极易触发抖音
+     * 的搜索风控（操作频繁）；这里改为纯滚动，不产生任何新的搜索请求。</p>
+     */
+    private void scrollSearchBackToTop(AndroidDriver<MobileElement> driver, int swipes) {
+        int rounds = Math.min(Math.max(swipes, 1) + 1, 80);
+        for (int i = 0; i < rounds; i++) {
+            if (!swipeSearchResults(driver, false)) break;
+            sleepQuietly(300 + (long) (Math.random() * 300));
+        }
+        logger.info("综合视频列表已回滚到顶部: 下滑 " + rounds + " 次");
+        sleepQuietly(800);
     }
 
     private void collectVisibleSearchVideos(AndroidDriver<MobileElement> driver, Set<String> videoSigns) {

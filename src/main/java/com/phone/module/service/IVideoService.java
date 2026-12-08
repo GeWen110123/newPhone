@@ -12,6 +12,9 @@ import com.phone.module.domain.Video;
 public interface IVideoService 
 {
     long countVideos(String douyinId);
+
+    /** 「前六条」封顶专用：按行数严格统计，忽略 douyin_id 两侧空白。 */
+    long countVideosStrict(String douyinId);
     /**
      * 查询video
      * 

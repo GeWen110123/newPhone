@@ -36,30 +36,7 @@ public class DouyinAddressCrawler {
     // 启动抖音
     // ===========================
     public boolean startDouyin() {
-        try {
-            logger.info("启动抖音应用...");
-            // activateApp 只把进程切到前台，App 若在后台被回收后会先落到桌面（Launcher），
-            // 此时 getCurrentPackage() 可能是桌面。必须确认真正回到抖音主页再继续。
-            if (!isDouyinHomeVisible()) {
-                driver.activateApp("com.ss.android.ugc.aweme");
-                Thread.sleep(6000);
-            }
-            if (!isDouyinHomeVisible()) {
-                // 主页仍未出现（可能停在 Splash/详情页），强制回到主 Activity。
-                driver.startActivity(new io.appium.java_client.android.Activity(
-                        "com.ss.android.ugc.aweme",
-                        "com.ss.android.ugc.aweme.splash.SplashActivity"));
-                Thread.sleep(8000);
-            }
-
-            boolean success = isDouyinHomeVisible();
-            logger.info(success ? "抖音启动成功" : "抖音启动失败：未回到主页");
-            return success;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            logger.severe("启动抖音失败: " + e.getMessage());
-            return false;
-        }
+        return DouyinApp.openHome(driver);
     }
 
     /** 团购/商品列表页标志：出现"去抢购"按钮或团购搜索框，说明点错了地点词条。 */
@@ -74,29 +51,6 @@ public class DouyinAddressCrawler {
         }
     }
 
-    /** 抖音主页标志：底部"首页"tab 或顶部搜索按钮，且当前包就是抖音。 */
-    private boolean isDouyinHomeVisible() {
-        try {
-            if (!"com.ss.android.ugc.aweme".equals(driver.getCurrentPackage())) return false;
-            // 主页标志：搜索按钮（新版 desc 带后缀，模糊匹配）或底部"首页"tab；
-            // 同时必须无评论区残留（"评论 N"面板标题 / "最新/最热"排序弹窗 / "没有更多了"），
-            // 否则上一任务的评论弹层会污染本轮搜索。
-            boolean hasOverlay = !driver.findElementsByXPath(
-                    "//*[contains(@text,'没有更多了')]").isEmpty()
-                    || !driver.findElementsByXPath(
-                    "//*[@text='最新' and @text!='']/../..//*[@text='最热']").isEmpty()
-                    || !driver.findElementsByXPath(
-                    "//*[starts-with(@text,'评论 ') or starts-with(@content-desc,'评论 ') and not(contains(@content-desc,'按钮'))]").isEmpty();
-            if (hasOverlay) return false;
-            return !driver.findElementsByXPath(
-                    "//*[@package='com.ss.android.ugc.aweme' and contains(@content-desc,'搜索') and @clickable='true' and not(self::android.widget.EditText)]").isEmpty()
-                    || !driver.findElementsByXPath(
-                    "//*[@package='com.ss.android.ugc.aweme' and contains(@text,'首页')]").isEmpty();
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     // ===========================
     // 搜索账号并进入主页
     // ===========================
@@ -104,10 +58,15 @@ public class DouyinAddressCrawler {
         logger.info("开始搜索账号: " + accountName);
 
         if (!isDeviceConnected()) return false;
+        SearchGuard.beforeSearch("账号 " + accountName);
         if (!clickSearchButton()) return false;
         if (!inputSearchText(accountName)) return false;
         if (!clickSearchSubmit()) return false;
+        SearchGuard.recordSearch("账号 " + accountName);
+        SearchGuard.settle(1500, 1500);
+        SearchGuard.detectBlocked(driver, "账号 " + accountName);
         if (!selectUserTab()) return false;
+        DouyinApp.ensureSearchNetwork(driver);
         if (!clickFirstUser()) return false;
 
 //        return verifyProfilePage();
@@ -125,9 +84,13 @@ public class DouyinAddressCrawler {
         logger.info("开始搜索综合视频: " + keyword);
 
         if (!isDeviceConnected()) return false;
+        SearchGuard.beforeSearch("综合视频 " + keyword);
         if (!clickSearchButton()) return false;
         if (!inputSearchText(keyword)) return false;
         if (!clickSearchSubmit()) return false;
+        SearchGuard.recordSearch("综合视频 " + keyword);
+        SearchGuard.settle(1500, 1500);
+        SearchGuard.detectBlocked(driver, "综合视频 " + keyword);
         if (!selectVideoTab()) return false;
         return true;
     }
@@ -139,9 +102,13 @@ public class DouyinAddressCrawler {
         logger.info("开始搜索地址: " + accountName);
 
         if (!isDeviceConnected()) return false;
+        SearchGuard.beforeSearch("地址 " + accountName);
         if (!clickSearchButton()) return false;
         if (!inputSearchText(accountName)) return false;
         if (!clickSearchSubmit()) return false;
+        SearchGuard.recordSearch("地址 " + accountName);
+        SearchGuard.settle(1500, 1500);
+        SearchGuard.detectBlocked(driver, "地址 " + accountName);
         sleep(2000);
         // 综合结果会混入图文，地点任务从视频分类进入带地点标签的视频。
         if (!selectVideoTab()) return false;
@@ -399,12 +366,14 @@ public class DouyinAddressCrawler {
                 "//*[contains(@content-desc,'视频')]",
                 "//android.widget.TextView[@clickable='true' and contains(@text,'视频')]"
         };
-        if (waitAndClickTab(tabXpaths)) {
+        boolean selected = waitAndClickTab(tabXpaths);
+        if (selected) {
             sleep(2000);
-            return true;
         }
-        logger.warning("视频分类Tab未找到");
-        return false;
+        DouyinLoginRequiredException.checkSearchResults(driver);
+        DouyinApp.ensureSearchNetwork(driver);
+        if (!selected) logger.warning("视频分类Tab未找到");
+        return selected;
     }
 
     private boolean selectZongHeTab() {
@@ -491,6 +460,7 @@ public class DouyinAddressCrawler {
             };
 
             List<MobileElement> candidates = new WebDriverWait(driver, 20, 500).until(ignored -> {
+                DouyinLoginRequiredException.checkSearchResults(driver);
                 List<MobileElement> visible = new ArrayList<>();
                 Set<String> seen = new HashSet<>();
                 for (String xpath : videoXpaths) {
@@ -540,6 +510,8 @@ public class DouyinAddressCrawler {
             logger.warning("未找到可进入详情页的视频卡片");
             return false;
 
+        } catch (DouyinLoginRequiredException e) {
+            throw e;
         } catch (Exception e) {
             logger.severe("点击视频过程失败: " + e.getMessage());
             return false;

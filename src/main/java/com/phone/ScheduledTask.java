@@ -8,6 +8,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phone.common.core.redis.RedisCache;
+import com.phone.adb.SearchGuard;
+import com.phone.adb.DeviceHealthGuard;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -34,6 +36,15 @@ import javax.annotation.PostConstruct;
 public class ScheduledTask {
     @Value("${phone.scheduler-device-id:}")
     private String schedulerDeviceId;
+
+    /** 冷却提示日志的节流时间，避免每分钟刷屏。 */
+    private long lastCooldownNotice = 0L;
+
+    /** 设备熔断提示日志的节流时间。 */
+    private long lastDevicePauseNotice = 0L;
+
+    /** 已经提示过「抖音号是昵称占位符」的任务，避免每分钟重复刷屏。 */
+    private final Set<Long> placeholderWarned = new HashSet<>();
 
     private boolean includesDevice(VideoTags task) {
         return StringUtils.isBlank(schedulerDeviceId) || schedulerDeviceId.equals(task.getDevId());
@@ -111,10 +122,40 @@ public class ScheduledTask {
     @Scheduled(cron = "0 */1 * * * ?")
     private void douyinTasks() throws JsonProcessingException {
         recoverAbnormalTasks();
+        // 搜索风控冷却期间不下发任务：避免为了"试一下"反复冷启动抖音、点开搜索框。
+        if (SearchGuard.isCoolingDown()) {
+            long remainSeconds = SearchGuard.cooldownRemainingMs() / 1000;
+            if (System.currentTimeMillis() - lastCooldownNotice > 120_000L) {
+                lastCooldownNotice = System.currentTimeMillis();
+                String window = remainSeconds >= 3600
+                        ? (remainSeconds / 3600) + " 小时 " + (remainSeconds % 3600 / 60) + " 分"
+                        : remainSeconds + " 秒";
+                String head = SearchGuard.isDailyExhausted()
+                        ? "今日搜索配额已用尽，暂停下发采集任务，距次日配额重置约 "
+                        : "搜索风控冷却中，暂停下发采集任务，剩余约 ";
+                java.util.logging.Logger.getLogger(ScheduledTask.class.getName()).warning(
+                        head + window + "（" + SearchGuard.cooldownReason() + "）");
+            }
+            return;
+        }
+        // 设备熔断期间同样不下发：抖音连续崩溃时继续派任务只会白白消耗每个任务的重试次数。
+        if (DeviceHealthGuard.isPaused()) {
+            long remainSeconds = DeviceHealthGuard.pauseRemainingMs() / 1000;
+            if (System.currentTimeMillis() - lastDevicePauseNotice > 120_000L) {
+                lastDevicePauseNotice = System.currentTimeMillis();
+                java.util.logging.Logger.getLogger(ScheduledTask.class.getName()).warning(
+                        "设备熔断中，暂停下发采集任务，剩余约 " + remainSeconds + " 秒（"
+                                + DeviceHealthGuard.pauseReason() + "）");
+            }
+            return;
+        }
         VideoTags videoTags = new VideoTags();
         videoTags.setStatus("0");
         if (StringUtils.isNotBlank(schedulerDeviceId)) videoTags.setDevId(schedulerDeviceId);
         List<VideoTags> list = videoTagsService.selectVideoTagsListASC(videoTags);
+
+        // 同一设备一次只跑一个任务：锁被占用的设备只提示一次，不能按任务条数刷屏。
+        Set<String> busyDevices = new HashSet<>();
 
         for (VideoTags tags : list) {
             if (!includesDevice(tags)) continue;
@@ -127,8 +168,19 @@ public class ScheduledTask {
                 videoTagsService.updateVideoTags(tags);
                 continue;
             }
+            // 抖音号没抓到时采集端会写 "NICKNAME_昵称" 占位符，这种值拿去搜索永远匹配不到账号，
+            // 派下去只会把 30 次重试烧光。这里跳过并提示补数据，不消耗重试次数。
+            if (tags.getDouyinId() != null && tags.getDouyinId().startsWith("NICKNAME_")) {
+                if (placeholderWarned.add(tags.getId())) {
+                    java.util.logging.Logger.getLogger(ScheduledTask.class.getName()).warning(
+                            "跳过任务 " + tags.getId() + "：抖音号是昵称占位符（" + tags.getDouyinId()
+                                    + "），无法精确搜索，请在任务里补全真实抖音号");
+                }
+                continue;
+            }
 
             String devId = tags.getDevId();
+            if (busyDevices.contains(devId)) continue;
             String lockKey = "douyin:device:lock:" + devId;
             String lockValue;
 
@@ -139,16 +191,17 @@ public class ScheduledTask {
             } catch (Exception e) {
                 // Redis 异常不能影响调度线程
                 System.out.println("⚠ Redis异常，跳过设备: " + devId);
+                busyDevices.add(devId);
                 continue;
             }
 
             if (lockValue == null) {
-                System.out.println("⛔ 设备占用中: " + devId);
+                System.out.println("⛔ 设备占用中，本轮跳过 " + devId + " 的排队任务");
+                busyDevices.add(devId);
                 continue;   // ❗ 不能 return
             }
 
-            System.out.println("🚀 设备锁成功，开始任务 tagsId=" + tags.getId());
-            System.out.println("🔒 已使用 RedisTemplate 对设备加锁：" + devId);
+            System.out.println("🚀 设备锁成功，开始任务 tagsId=" + tags.getId() + " device=" + devId);
 
 
             try {
@@ -243,9 +296,11 @@ public class ScheduledTask {
 // Map → JSON 字符串
             String newJson = mapper.writeValueAsString(map);
 // 如果需要回存
-            account.setOldString(newJson); //存储上次获取到的信息
-            account.setOldTime(account.getUpdateTime()); //存储上次获取到的时间
-            accountService.updateAccount(account);
+            Account previousSnapshot = new Account();
+            previousSnapshot.setDouyinId(account.getDouyinId());
+            previousSnapshot.setOldString(newJson);
+            previousSnapshot.setOldTime(account.getUpdateTime());
+            accountService.updateAccount(previousSnapshot);
         }
     }
 

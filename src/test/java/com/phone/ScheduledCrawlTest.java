@@ -27,17 +27,31 @@ class ScheduledCrawlTest {
         assertEquals("1", orphan.getStatus());
     }
 
-    @Test void scopedQueueDoesNotRunGlobalMaintenance() throws Exception {
+    @Test void scopedQueueArchivesCommentsWithoutRunningGlobalRepairsOrStrategies() throws Exception {
         ScheduledTask scheduler = new ScheduledTask();
         ReflectionTestUtils.setField(scheduler, "schedulerDeviceId", "emulator-5554");
         ICommentService comments = mock(ICommentService.class);
+        IVideoService videos = mock(IVideoService.class);
+        IAddressVideoService addressVideos = mock(IAddressVideoService.class);
+        IStrategyTemplateService strategies = mock(IStrategyTemplateService.class);
         CommentArchiveService archive = mock(CommentArchiveService.class);
+        Video video = new Video();
+        AddressVideo addressVideo = new AddressVideo();
+        when(videos.selectVideoList200(any())).thenReturn(List.of(video), Collections.emptyList());
+        when(addressVideos.selectAddressVideoList200(any())).thenReturn(List.of(addressVideo), Collections.emptyList());
+        when(archive.archive(video)).thenReturn(true);
+        when(archive.archive(addressVideo)).thenReturn(true);
         ReflectionTestUtils.setField(scheduler, "commentService", comments);
+        ReflectionTestUtils.setField(scheduler, "videoService", videos);
+        ReflectionTestUtils.setField(scheduler, "addressVideoService", addressVideos);
+        ReflectionTestUtils.setField(scheduler, "strategyTemplateService", strategies);
         ReflectionTestUtils.setField(scheduler, "commentArchiveService", archive);
         scheduler.runOnStartup();
         scheduler.getJson();
         ReflectionTestUtils.invokeMethod(scheduler, "configureTasks");
-        verifyNoInteractions(comments, archive);
+        verifyNoInteractions(comments, strategies);
+        verify(archive).archive(video);
+        verify(archive).archive(addressVideo);
     }
     @Test void stoppedWorkerIsRequeuedWhenItsShortLeaseExpires() {
         ScheduledTask scheduler = new ScheduledTask();

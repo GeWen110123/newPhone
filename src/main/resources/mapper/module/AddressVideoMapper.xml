@@ -31,6 +31,11 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
                json_string, json_path, address , follow_count , fans_count, likes_count , ip_address from address_video
     </sql>
 
+    <select id="selectCrawledVideosAtAddress" resultMap="AddressVideoResult">
+        <include refid="selectAddressVideoVo"/>
+        where address = #{address}
+    </select>
+
     <!-- Keep one complete, latest matching snapshot per publisher. Filtering precedes ranking;
          the final publisher tie-breaker keeps pagination stable when sort values are equal. -->
     <select id="selectAddressVideoList" parameterType="AddressVideo" resultMap="AddressVideoResult">

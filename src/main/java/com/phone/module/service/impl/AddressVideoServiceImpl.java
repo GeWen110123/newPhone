@@ -30,6 +30,11 @@ public class AddressVideoServiceImpl implements IAddressVideoService {
         return addressVideoMapper.countAddressVideos(address);
     }
 
+    @Override
+    public List<AddressVideo> selectCrawledVideosAtAddress(String address) {
+        return addressVideoMapper.selectCrawledVideosAtAddress(address);
+    }
+
     /**
      * 查询地址视频总
      *
@@ -90,6 +95,10 @@ public class AddressVideoServiceImpl implements IAddressVideoService {
      */
     @Override
     public int updateAddressVideo(AddressVideo addressVideo) {
+        if (addressVideo.getAddress() != null
+                && addressVideoMapper.selectAddressVideo(addressVideo.getUid(), addressVideo.getAddress()) != null) {
+            return addressVideoMapper.updateCrawledAddressVideo(addressVideo);
+        }
         return addressVideoMapper.updateAddressVideo(addressVideo);
     }
 

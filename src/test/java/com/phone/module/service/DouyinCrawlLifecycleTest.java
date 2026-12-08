@@ -1,5 +1,6 @@
 package com.phone.module.service;
 
+import com.phone.adb.DouyinLoginRequiredException;
 import com.phone.module.domain.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ class DouyinCrawlLifecycleTest {
     IVideoTagsService tasks;
     IAccountService accounts;
     IAddressVideoService videos;
+    IVideoService videoSvc;
     IRunLogService logs;
     VideoTags task;
 
@@ -24,11 +26,13 @@ class DouyinCrawlLifecycleTest {
         tasks = mock(IVideoTagsService.class);
         accounts = mock(IAccountService.class);
         videos = mock(IAddressVideoService.class);
+        videoSvc = mock(IVideoService.class);
         logs = mock(IRunLogService.class);
         ReflectionTestUtils.setField(service, "deviceLeases", leases);
         ReflectionTestUtils.setField(service, "videoTagsService", tasks);
         ReflectionTestUtils.setField(service, "accountService", accounts);
         ReflectionTestUtils.setField(service, "addressVideoService", videos);
+        ReflectionTestUtils.setField(service, "videoService", videoSvc);
         ReflectionTestUtils.setField(service, "runLogService", logs);
         when(leases.keepAlive("lock", "token")).thenReturn(() -> {});
         task = new VideoTags(); task.setId(927L); task.setTags("地址,评论"); task.setDouyinId("圆山");
@@ -49,8 +53,29 @@ class DouyinCrawlLifecycleTest {
     }
 
     @Test void knownFullCountCanComplete() {
-        when(videos.countAddressVideos("圆山")).thenReturn(2182L);
+        Account account = new Account(); account.setJsonString("{\"works_count\":\"2\"}");
+        when(accounts.selectAccountList(any())).thenReturn(List.of(account));
+        when(videos.countAddressVideos("圆山")).thenReturn(2L);
+        when(videos.selectCrawledVideosAtAddress("圆山")).thenReturn(List.of(addressVideo("v1", "0"), addressVideo("v2", "0")));
         run(); assertEquals("2", task.getStatus());
+    }
+
+    @Test void rowCountDoesNotHideMissingComments() {
+        Account account = new Account(); account.setJsonString("{\"works_count\":\"2\"}");
+        when(accounts.selectAccountList(any())).thenReturn(List.of(account));
+        when(videos.countAddressVideos("圆山")).thenReturn(2L);
+        when(videos.selectCrawledVideosAtAddress("圆山")).thenReturn(List.of(addressVideo("v1", "0"), addressVideo("v2", "9")));
+        run();
+        assertEquals("3", task.getStatus());
+        verify(logs).insertRunLog(argThat(log -> log.getRuningDetail().contains("已核验=1")));
+    }
+
+    private static AddressVideo addressVideo(String uid, String count) {
+        AddressVideo video = new AddressVideo();
+        video.setUid(uid);
+        video.setContent("[]");
+        video.setJsonString("{\"comments\":\"" + count + "\"}");
+        return video;
     }
 
     @Test void missingCountCannotProduceFalseSuccess() {
@@ -75,6 +100,18 @@ class DouyinCrawlLifecycleTest {
         verify(leases).release("lock", "token");
     }
 
+    @Test void loginRequiredIsRecordedWithoutConsumingARetry() {
+        task.setRunNum(30L);
+        doThrow(new DouyinLoginRequiredException())
+                .when(service).crawlSingleAccount(anyString(), anyString(), anyString(), nullable(String.class));
+        run();
+        assertEquals("3", task.getStatus());
+        assertEquals(29L, task.getRunNum());
+        verify(tasks).updateVideoTags(task);
+        verify(logs).insertRunLog(argThat(log -> log.getRuningDetail().contains("请在执行设备上登录抖音后重试")));
+        verify(leases).release("lock", "token");
+    }
+
     @Test void databaseFailureDuringFinalStatusStillReleasesLease() {
         doThrow(new IllegalStateException("DB down")).when(tasks).updateVideoTags(task);
         assertThrows(IllegalStateException.class, this::run);
@@ -85,6 +122,21 @@ class DouyinCrawlLifecycleTest {
         when(leases.keepAlive("lock", "token")).thenThrow(new IllegalStateException("expired"));
         run(); assertEquals("3", task.getStatus());
         verify(service, never()).crawlSingleAccount(anyString(), anyString(), anyString(), nullable(String.class));
+    }
+
+    @Test void firstSixWithUnknownWorksCountCompletesAfterSixVideos() {
+        // 4345... 这类账号 works_count 解析为 0，旧逻辑 expected 恒为 0 → 采满 6 条也判"未确认完整"。
+        task.setTags("视频,基本信息,评论,前六条");
+        Account account = new Account(); account.setJsonString("{}");
+        when(accounts.selectAccountList(any())).thenReturn(List.of(account));
+        when(videoSvc.countVideos("圆山")).thenReturn(6L);
+        when(videoSvc.countVideosStrict("圆山")).thenReturn(6L);
+        when(videoSvc.selectVideoList(any())).thenReturn(Collections.emptyList());
+
+        run();
+
+        assertEquals("2", task.getStatus());
+        verify(logs).insertRunLog(argThat(log -> log.getRuningDetail().contains("条数已达标")));
     }
 
     private void run() { service.asyncCrawlTask("device", "圆山", task, "lock", "token"); }

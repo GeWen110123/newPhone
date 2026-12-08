@@ -85,6 +85,15 @@ class CrawlCompatibilityTest {
         assertFalse(DouyinCrawler.matchesSearchAccount("昵称 publisher_123", "publisher_123"));
     }
 
+    @Test void searchReportsTheVisibleDouyinLoginGate() {
+        AndroidDriver<MobileElement> driver = mock(AndroidDriver.class);
+        MobileElement notice = mock(MobileElement.class);
+        when(driver.findElements(DouyinLoginRequiredException.SEARCH_LOGIN_NOTICE)).thenReturn(List.of(notice));
+        assertDoesNotThrow(() -> DouyinLoginRequiredException.checkSearchResults(driver));
+        when(notice.isDisplayed()).thenReturn(true);
+        assertThrows(DouyinLoginRequiredException.class, () -> DouyinLoginRequiredException.checkSearchResults(driver));
+    }
+
     @Test void canvasSearchUsesAvatarNotFollowButtonAndVerifiesProfileIdentity() throws Exception {
         String xml = "<hierarchy><node><node class=\"android.view.ViewGroup\" bounds=\"[42,367][210,535]\"/>"
                 + "<node content-desc=\"关注按钮\" bounds=\"[828,414][1038,487]\"/></node></hierarchy>";
@@ -113,7 +122,22 @@ class CrawlCompatibilityTest {
         assertNull(AccountInfoFetcherVoid.parseDurationFromXml("<node text=\"00:99\"/>"));
     }
 
-    @Test void historicalEmptyOrPartialAddressRowsMustBeCollectedAgain() {
+    @Test void publishTimestampMustNotBeTreatedAsVideoDuration() {
+        // 抖音 39.x 详情页把发布时间放在同一个文本里，13:59 曾被解析成 839 秒。
+        assertNull(AccountInfoFetcherVoid.parseDurationFromXml(
+                "<node text=\"发布时间：2026-11-23 13:59  IP属地：中国\"/>"));
+        assertNull(AccountInfoFetcherVoid.parseDurationFromXml(
+                "<node text=\"2026-11-23 13:59  IP属地：中国\"/>"));
+        assertNull(AccountInfoFetcherVoid.parseDurationFromXml(
+                "<node text=\"2026/1/5 09:30\"/>"));
+        // 发布信息与真正的时长同时出现时，只取时长。
+        assertEquals(20, AccountInfoFetcherVoid.parseDurationFromXml(
+                "<node text=\"发布时间：2026-11-23 13:59  IP属地：中国\"/>"
+                        + "<node text=\"00:06\"/><node text=\"00:20\"/>"));
+        assertEquals(3723, AccountInfoFetcherVoid.parseDurationFromXml("<node text=\"01:02:03\"/>"));
+    }
+
+    @Test void historicalEmptyOrPartialAddressRowsMustBeCollectedAgain() throws Exception {
         AddressVideo video = new AddressVideo();
         video.setJsonString("{\"comments\":\"124\"}");
         video.setContent("");
@@ -123,8 +147,17 @@ class CrawlCompatibilityTest {
         video.setJsonString("{\"comments\":\"124\",\"comments_complete\":true}");
         assertTrue(AccountInfoFetcherVoid.hasRequiredAddressData(video, "地址,评论"));
         assertFalse(AccountInfoFetcherVoid.hasRequiredAddressData(video, "地址,评论,视频"));
-        video.setVideoPath("/profile/video/test.mp4");
-        assertTrue(AccountInfoFetcherVoid.hasRequiredAddressData(video, "地址,评论,视频"));
+        Class<?> config = com.phone.common.config.RuoYiConfig.class;
+        Object oldRoot = ReflectionTestUtils.getField(config, "profile");
+        ReflectionTestUtils.setField(config, "profile", temp.toString());
+        try {
+            video.setVideoPath("/profile/test.mp4");
+            assertFalse(AccountInfoFetcherVoid.hasRequiredAddressData(video, "地址,评论,视频"));
+            Files.write(temp.resolve("test.mp4"), new byte[]{1});
+            assertTrue(AccountInfoFetcherVoid.hasRequiredAddressData(video, "地址,评论,视频"));
+        } finally {
+            ReflectionTestUtils.setField(config, "profile", oldRoot);
+        }
     }
 
     @Test void archivedCommentsAreNotMistakenForMissingData() {
@@ -134,6 +167,13 @@ class CrawlCompatibilityTest {
         assertTrue(AccountInfoFetcherVoid.hasRequiredAddressData(video, "地址,评论"));
         video.setJsonString("{\"comments\":\"124\",\"comments_imported\":true,\"comments_imported_count\":85}");
         assertFalse(AccountInfoFetcherVoid.hasRequiredAddressData(video, "地址,评论"));
+    }
+
+    @Test void recordingDurationMustBeCloseToTheRequestedLength() {
+        assertFalse(RecordingIntegrity.hasSufficientDuration(0.7919, 27));
+        assertFalse(RecordingIntegrity.hasSufficientDuration(Double.NaN, 27));
+        assertTrue(RecordingIntegrity.hasSufficientDuration(29.970811, 30));
+        assertTrue(RecordingIntegrity.hasSufficientDuration(0.975, 1));
     }
 
     @Test void profileCountsFollowObserved4030OrderAndKeepRepeatedValues() {
@@ -233,7 +273,7 @@ class CrawlCompatibilityTest {
         verify(crawler).fetchAccountInfo("2", "2", "device", "评论用户");
     }
 
-    @Test void longCommentBatchYieldsWithCheckpointInsteadOfReportingCompletion() throws Exception {
+    @Test void longCommentBatchYieldsWithCheckpointWhenBudgetConfigured() throws Exception {
         Files.writeString(temp.resolve("comments_device_video.json"),
                 "{\"complete\":false,\"comments\":[{\"nickname\":\"用户\",\"text\":\"保留评论\"}]}");
         AndroidDriver<MobileElement> driver = mock(AndroidDriver.class);
@@ -242,17 +282,55 @@ class CrawlCompatibilityTest {
         MobileElement button = mock(MobileElement.class);
         when(driver.findElements(any(By.class))).thenReturn(List.of(button));
         DouyinTaskService service = mock(DouyinTaskService.class);
+        // 默认预算已改为 0（不限制）；这里显式打开 10 分钟预算，验证"配了预算就按预算让出"。
         when(service.hasWaitingTasks("device")).thenReturn(true);
         VideoCommentsFetcher fetcher = fetcher(driver, service);
+        ReflectionTestUtils.setField(fetcher, "commentSessionMinutes", 10);
         java.util.concurrent.atomic.AtomicInteger ticks = new java.util.concurrent.atomic.AtomicInteger();
         ReflectionTestUtils.setField(fetcher,"nanoClock", (java.util.function.LongSupplier)
-                () -> ticks.getAndIncrement() == 0 ? 0L : java.util.concurrent.TimeUnit.MINUTES.toNanos(4));
+                () -> ticks.getAndIncrement() == 0 ? 0L : java.util.concurrent.TimeUnit.MINUTES.toNanos(15));
         Map<String,Object> result = fetcher.fetchAllComments("1","person","video","device",0,temp.toString(),"869");
         assertEquals(true,result.get("deferred"));
         assertEquals(false,result.get("complete"));
         assertEquals(1,((List<?>)result.get("comments")).size());
         assertTrue(Files.readString(Path.of((String)result.get("json_path"))).contains("保留评论"));
         verify(navigation).back();
+    }
+
+    @Test void commentBudgetIsUnlimitedByDefault() {
+        // 用户 2026-12-08 口径：一条视频采到底，不再 10 分钟切一刀。
+        VideoCommentsFetcher fetcher = fetcher(mock(AndroidDriver.class), mock(DouyinTaskService.class));
+        assertEquals(0, ReflectionTestUtils.getField(fetcher, "commentSessionMinutes"));
+    }
+
+    @Test void commenterProfileLimitIsUnlimitedByDefault() throws Exception {
+        // 用户 2026-12-08 口径：评论者资料也要完整，300 人上限取消。
+        java.lang.reflect.Method limit = VideoCommentsFetcher.class.getDeclaredMethod("effectiveProfileLimit");
+        limit.setAccessible(true);
+        assertEquals(Integer.MAX_VALUE, limit.invoke(null));
+    }
+
+    @Test void commentLimitIsHardCappedAt2000() throws Exception {
+        // 用户 2026-12-08 口径：评论超过 2000 条只采 2000 条，上限钉死 2000。
+        assertEquals(2000, VideoCommentsFetcher.COMMENT_HARD_LIMIT);
+        java.lang.reflect.Method m = VideoCommentsFetcher.class.getDeclaredMethod("commentLimit");
+        m.setAccessible(true);
+        String key = "DOUYIN_COMMENT_LIMIT";
+        String old = System.getProperty(key);
+        try {
+            // 只能往下调
+            System.setProperty(key, "1500");
+            assertEquals(1500, m.invoke(null));
+            // 0（旧口径"不限制"）→ 回落到 2000
+            System.setProperty(key, "0");
+            assertEquals(2000, m.invoke(null));
+            // 超过 2000 → 回落到 2000
+            System.setProperty(key, "5000");
+            assertEquals(2000, m.invoke(null));
+        } finally {
+            if (old == null) System.clearProperty(key);
+            else System.setProperty(key, old);
+        }
     }
 
     @Test void partialVideoIsPersistedAsIncompleteAndRecordingCanBeReused() throws Exception {
@@ -262,6 +340,8 @@ class CrawlCompatibilityTest {
         try {
             IVideoService videos = mock(IVideoService.class);
             IAddressVideoService addresses = mock(IAddressVideoService.class);
+            when(videos.insertVideo(any())).thenReturn(1);
+            when(addresses.insertAddressVideo(any())).thenReturn(1);
             AccountInfoFetcherVoid saver = new AccountInfoFetcherVoid(mock(AndroidDriver.class),videos,addresses,
                     mock(DouyinTaskService.class),mock(IAccountContentService.class),mock(IAddressAccountContentService.class),mock(IAccountService.class));
             Path recording = temp.resolve("video/segment.mp4");
@@ -282,6 +362,32 @@ class CrawlCompatibilityTest {
             assertNull(AccountInfoFetcherVoid.reusableRecording("/profile/missing.mp4"));
             assertNull(AccountInfoFetcherVoid.reusableRecording("/profile/../outside.mp4"));
         } finally { ReflectionTestUtils.setField(config,"profile",oldRoot); }
+    }
+
+    @Test void retryMergesPersistedCommentsAndDoesNotClearExistingMedia() {
+        Class<?> config = com.phone.common.config.RuoYiConfig.class;
+        Object oldRoot = ReflectionTestUtils.getField(config, "profile");
+        ReflectionTestUtils.setField(config, "profile", temp.toString());
+        try {
+            IVideoService videos = mock(IVideoService.class);
+            com.phone.module.domain.Video existing = new com.phone.module.domain.Video();
+            existing.setId(1L);
+            existing.setContent("[{\"text\":\"already saved\"}]");
+            existing.setJsonString("{\"comments\":\"10\",\"recording_duration_seconds\":12}");
+            when(videos.selectVideoByUId("video")).thenReturn(existing);
+            when(videos.updateVideo(any())).thenReturn(1);
+            AccountInfoFetcherVoid saver = new AccountInfoFetcherVoid(mock(AndroidDriver.class), videos,
+                    mock(IAddressVideoService.class), mock(DouyinTaskService.class), mock(IAccountContentService.class),
+                    mock(IAddressAccountContentService.class), mock(IAccountService.class));
+            saver.saveSingleVideo(Map.of("uid", "video", "comments_requested", true, "comments_count", "",
+                    "comments", List.of(Map.of("text", "new comment")), "video_path", "", "screenshot_path", ""),
+                    "device", "person");
+            verify(videos).updateVideo(argThat(saved -> JSON.parseArray(saved.getContent()).size() == 2
+                    && saved.getVideoPath() == null && saved.getImagePath() == null
+                    && JSON.parseObject(saved.getJsonString()).getIntValue("recording_duration_seconds") == 12));
+        } finally {
+            ReflectionTestUtils.setField(config, "profile", oldRoot);
+        }
     }
 
     private VideoCommentsFetcher fetcher(AndroidDriver<MobileElement> driver, DouyinTaskService service) {

@@ -52,29 +52,182 @@ DOUYIN_SCHEDULER_ENABLED=false
 
 ## 模拟器执行（默认采集目标）
 
-采集任务现在只绑定 D3 模拟器实例，不再使用 ADB 连接真机。一键部署包把 SDK、AVD、抖音 40.9.0 和回执写入 `F:\D3SereinLab`，后端优先读取
-`F:\D3SereinLab\instances\collector-new\evidence\one-click-*.json` 中的 `Serial` / `AdbServerPort`，回执缺失时才回退到 `application.yml` 的基线值
-`emulator-5668` / `5068` / Appium `4725`。任务下发时 `devId` 必须是该序列号。
+采集任务只绑定雷电模拟器 9（LDPlayer）实例，不再使用 ADB 连接真机，也不再依赖 D3 模板与兼容层。
 
-- `GET /module/emulator/status?deviceCode=`：返回实例、序列号、ADB 端口、在线状态、兼容层与校准状态。
-- `POST /module/emulator/start`：启动/复用实例并恢复 Serein 兼容层，已就绪时直接返回状态。
-- `GET /module/emulator/mirror?deviceCode=`：返回绑定到该实例私有 ADB 服务的 scrcpy 命令。
+- 实例：`ldconsole` 实例序号 0，设备号 `emulator-5554`（雷电 ADB 本地端口 5555）。
+- ADB 服务端口：`5037`，程序使用 `D:\D3SereinLab\sdk-win\platform-tools\adb.exe`（可用 `ADB_PATH` 覆盖）。
+- Appium 1.22.3：`http://127.0.0.1:4725/wd/hub`，与后端共用同一 ADB 端口。
+- 安装目录默认 `C:\leidian\LDPlayer9`，可用 `LDPLAYER_HOME` 覆盖；实例序号用 `LDPLAYER_INSTANCE_INDEX`。
 
-后端与 Appium 必须使用同一个 `adb.exe` 和服务端口；独立 ADB 服务禁止 Appium 重建。可用环境变量 `D3_INSTANCE_NAME`、`D3_DEVICE_SERIAL`、
-`D3_ADB_SERVER_PORT`、`D3_APPIUM_URL`、`D3_LAB_ROOT` 覆盖默认值。手动启动时仍需先执行 `./run-d3.ps1`（或调用上面的 start 接口），
-因为 Android 冷启动后兼容层不会随 userdata 保存。
+**5555 端口冲突**：雷电的 ADB 本地端口就是 5555（实例 0），前端开发服务已从 5555 改到 5566。
+若 5555 被其他进程占用，雷电 ADB 会一直处于 offline，采集全部失败——这是排查的第一顺位。
 
-Windows 上接入独立 Android 模拟器及复现模拟评论测试，见 [模拟器采集接入](docs/douyin-emulator.md)。
+### 一键启动（推荐）
 
-2026-11-20 登录资源 0% 的 VPN 路径排查、已验证的模拟器 CDN 分流与恢复方法，见
-[网络恢复记录](docs/d3-network-recovery-2026-11-20.md)。登录次数限制及视频稳定性需分别处理。
-同日 17:50 后已按要求清除旧 D3 实例及引擎并重新安装，当前状态见
-[清理重装记录](docs/d3-clean-reinstall-2026-11-20.md)。
+```powershell
+./start-crawl.ps1 -Watch        # 环境 + 后端 + 守护进程
+./start-crawl.ps1 -Build -Watch # 先构建再启动
+./start-crawl.ps1 -Stop         # 停后端与 Appium，保留模拟器
+```
 
-当前本地模拟器为 D3 Android 11 模板及抖音 40.9.0。PowerShell 7 中运行
-`./run-d3.ps1` 可启动或复用该实例及 Appium，默认停在独立登录页；`-StartBackend` 启动关闭采集调度的后端。
-实例设备号为 `emulator-5668`，独立 ADB 端口为 5068。普通视频模式发现原生崩溃，
-`-Collect` 仅用于登录后的进一步验证，当前持续采集尚未验收，详情见 [运行记录](docs/d3-runtime-observations-2026-11-19.md)。
+脚本顺序执行并能重复运行：定位 JDK21/SDK/雷电/Appium → 检查 5555 占用 → 拉起实例 →
+等 ADB 与 `sys.boot_completed` → **压制雷电应用商店悬浮广告** → 启动 Appium（带 `ANDROID_HOME`，
+经 `scripts/appium-keepalive.js` 保活）→ 构建（可选）→ 后台启动后端（日志写 `logs/`）→
+启动 `scripts/watchdog.ps1`。每步失败都直接给修复提示。
+
+**必须压制雷电广告**：雷电 9 自带的 `com.android.flysilkworm`（应用商店）会申请悬浮窗权限，
+在抖音之上弹整屏推荐广告。它抢走 `mCurrentFocus`，导致 Appium 读到的 UI 树里没有「首页」，
+采集就会一直报「首页未就绪 / 未识别到目标抖音号」。`start-crawl.ps1` 与守护进程都会
+`pm disable-user` + 回收 `SYSTEM_ALERT_WINDOW`，重启模拟器后会自动补做。
+
+排查日志：`python scripts/tail-log.py`（后端同时写 GBK 和 UTF-8，直接打开必然一半乱码）。
+
+### 稳定性现状（2026-12-01）
+
+- 广告压制后链路可正常采集：搜索 → 主页 → 作品数解析 → 分段录屏（30 秒/段）→ 评论入库。
+- **抖音冷启动是崩溃高发点**：`am force-stop` 后重新拉起，常在三五秒内于 `libhoudini.so` 崩
+  （`vod_st_man`/`#tp-serial-*`）。复用已在运行的抖音进程则稳定，因此不要频繁强制停止抖音。
+- **Appium 1.22.3 会因一次 adb 清理超时把整个进程打掉**：会话清理阶段执行
+  `adb shell settings delete ...` 超时 → 抛 `uncaughtException` → node 直接退出 →
+  后端所有任务瞬间 `Connection refused`。因此：
+  1. Appium 一律通过 `scripts/appium-keepalive.js` 启动（它接管了未捕获异常），
+     不要再直接 `node build/lib/main.js`；
+  2. 后端建会话前走 `awaitAppiumReady`，默认最多等 45 秒（`APPIUM_READY_WAIT_SECONDS`），
+     守护进程把 Appium 拉回来这段空窗期不会白丢任务；
+  3. 守护进程重启 Appium 前会先 `force-stop` 设备端 `io.appium.uiautomator2.server`，
+     清掉卡死的 instrumentation（症状是查找命令 240 秒超时）。
+- 兜底：`DeviceHealthGuard` 连续 3 次设备级失败后暂停派发 15 分钟（任务不消耗重试次数）；
+  搜索页 ANR 时点「等待」并快速结束本轮。
+
+### 采集条数与评论完整性（2026-12-02 修正）
+
+**「前六条」是账号级累计上限，不再是"本轮最多循环 6 次"。**
+
+原先每轮都从主页第一格点进去，命中哪条取决于当时的置顶/排序，`video_index` 又只记"本轮第几个"，
+于是同一个账号越采越多（库里有账号攒到 20 条、9 条，且 8 条都记成 `video_index=1`）。
+现在的行为：
+
+- 派发前先查 `count(distinct uid)`，已入库 ≥ 6 就不再新增作品；
+- 名额已满但评论没采完时进入「补采模式」：只回到已入库的那几条补评论，遇到新作品直接跳过，
+  并保留它们原来的 `video_index`（否则核验按 1~6 过滤会把它们漏掉，任务永远停在"已核验 1"）；
+- 新作品的 `video_index` 从"账号已入库条数"往后接，不再每次从 1 开始。
+
+**一轮可以连续下滑采多条作品。**
+
+原先只要单条视频的评论被切断（`deferred`）或队列里还有待执行任务，就 `return CrawlBatch`，
+表现为"抓到一条作品就结束"。现在结束一轮的条件只有三个：
+
+| 条件 | 默认值 | 开关 |
+|---|---|---|
+| 本轮条数到顶 | 10 条 | `DOUYIN_BATCH_MAX_VIDEOS` |
+| 本轮时长到顶 | 30 分钟 | `DOUYIN_BATCH_MINUTES` |
+| 排队任务等待过久 | 已采 3 条或跑 10 分钟才让出 | 固定规则 |
+
+单条视频的评论没采完不再中止整轮——断点已落盘，下一轮会从断点位置续采。
+
+**评论采集（这是"几百上千条只抓到十几条"的根因）。**
+
+1. **评论者主页资料保留在采集流程里，但按人去重 + 单轮限额**（2026-12-03 修正）。
+   原来每抓一条评论都要「点头像 → 等主页 → 解析 → 返回」，实测单条 3~6 秒，
+   2000 条评论要跑几个小时，而且来回跳转会把评论列表位置冲掉，于是被整体关掉过一次——
+   代价是 `comment` 表的 `touxiang/user_uid/fans_count/signature` 全部为空，
+   评论只剩正文。现在恢复采集，并加两道闸门：
+
+   - **同一昵称只跳一次，资料复用**：同一个人在评论区常出现多次，按昵称去重后跳转次数从
+     "评论条数"降到"不同评论者个数"（实测约 3:1）。第二次及以后出现时用第一次抓到的资料回填，
+     不会因为"已经跳过"而把那条评论的人员字段留空；断点续采也会用已入库评论重建这份缓存。
+   - **单轮最多 300 人**：超了本轮剩余评论只采正文，人员信息留到下一轮续采补
+     （`profiled` 昵称列表随断点落盘，续采不会重复跳同一批人）。
+
+   昵称读不到的评论直接跳过主页跳转——进错人的主页比留空更糟。
+2. **断点续采会先快速滚回上次位置**（按"已采条数 ÷ 4"估算屏数，再用最后一条主评论正文做锚点校验），
+   不再每轮都从评论区顶部重扫一遍把预算耗光。
+3. **滚动停滞不再等同于"已到底"**。原来连续 3 屏没新增就标记 `complete=true`，
+   断点被永久固化成十几条；现在只有"已接近角标数量"（≥90%）才算到底，
+   否则记为停滞并在下一轮续采，连续 3 轮停滞才接受现状。
+4. 滑动改为面板内的慢拖 + 更长距离（0.88h → 0.38h），瞬时 `moveTo` 常被当成 fling、只滚一行。
+
+相关开关（环境变量，或 JVM 参数 `-D<同名>`；启动脚本里 export 即可生效）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DOUYIN_COMMENT_PROFILE_ENABLED` | `true` | 是否进评论者主页补资料（昵称/头像/抖音号/粉丝数等） |
+| `DOUYIN_COMMENT_PROFILE_LIMIT` | `300` | 单视频单轮最多进多少个不同评论者的主页 |
+| `DOUYIN_COMMENT_LIMIT` | `3000` | 单视频评论采集上限 |
+| `DOUYIN_COMMENT_SESSION_MINUTES` | `10` | 单视频单轮评论时间预算，到点存断点让出 |
+| `DOUYIN_COMMENT_STALL_LIMIT` | `8` | 连续多少屏没新增算停滞 |
+| `DOUYIN_COMMENT_STALL_ROUNDS` | `3` | 连续多少轮停滞后接受现状 |
+| `DOUYIN_FIRST_SIX_LIMIT` | `6` | 「前六条」的账号累计上限 |
+
+
+旧的手工脚本 `run-ldplayer.ps1`、`scripts/start-appium-4725.bat`、`scripts/start-backend-ldplayer.bat`
+仍然可用，但不再包含广告压制与守护逻辑。
+
+
+一键准备环境（PowerShell 5.1 / 7 均可）：
+
+```powershell
+./run-ldplayer.ps1                  # 启动/复用雷电实例，校验 ADB 与 Appium
+./run-ldplayer.ps1 -StartBackend    # 再以单设备模式启动后端（只跑该设备队列）
+./run-ldplayer.ps1 -Build -StartBackend
+```
+
+脚本会设置 `ADB_PATH`、`ADB_SERVER_PORT=5037`、`APPIUM_URL`、`EMULATOR_SERIAL`，
+后端接口与 Appium 因此使用同一个 ADB 服务。手动/IDE 启动后端时，`AndroidCollector` 会按
+`ADB_PATH` → `ANDROID_HOME`/`ANDROID_SDK_ROOT` → 常见 SDK 目录（`C:\Android\sdk`、
+`D:\D3SereinLab\sdk-win`、`%LOCALAPPDATA%\Android\Sdk`）→ `LDPLAYER_HOME`/雷电默认安装目录 →
+`PATH` 的顺序自动定位 `adb.exe`；全部落空时抛出明确提示，不再出现
+`Cannot run program "adb": CreateProcess error=2`。不过 ADB 服务端口（默认 5037）与
+`APPIUM_URL` 仍需与模拟器/Appium 一致，直接跑主类时建议先执行 `./run-ldplayer.ps1`。
+
+接口：
+
+- `GET /module/emulator/status?deviceCode=`：ldconsole 实例状态 + ADB `get-state` + 抖音安装检查。
+- `POST /module/emulator/start`：拉起/复用实例并等待 ADB 就绪（幂等）。
+- `GET /module/emulator/mirror?deviceCode=`：返回把雷电窗口置前的命令（雷电自带画面即预览）。
+
+### 搜索节流（防搜索风控）
+
+抖音对连续搜索有风控：短时间反复搜索会提示"操作频繁/请稍后再试"，继续点击会升级为滑块验证。
+项目内所有搜索入口（账号、地址、综合视频）统一经过 `SearchGuard`：
+
+- 两次搜索之间随机间隔 25–45 秒；一小时最多 15 次；**一天最多 80 次**；
+- 命中风控文案后进入 15 分钟冷却，期间调度器不再下发任务，任务退回待执行且不消耗重试次数；
+- 综合视频任务不再"统计后返回再搜一次"，改为原地滚回列表顶部，一个任务只搜索一次。
+
+可通过环境变量调整：`DOUYIN_SEARCH_MIN_INTERVAL`、`DOUYIN_SEARCH_JITTER`、
+`DOUYIN_SEARCH_MAX_PER_HOUR`、`DOUYIN_SEARCH_MAX_PER_DAY`、`DOUYIN_SEARCH_BLOCK_COOLDOWN`。
+
+#### 搜索配额耗尽（2026-12-02 实测结论）
+
+这台设备当天累计搜索 278 次后，抖音开始拒绝一切搜索请求，但**提示文案一直在变**：
+
+| 表现 | 实际含义 |
+| --- | --- |
+| 搜索结果页 `网络错误` + `请检查网络连接后重试(-20013)` | 搜索维度被限流，通常是当日配额耗尽的前兆 |
+| 搜索结果页 `您今日的搜索次数已达上限(-40001)` | 当日配额确实耗尽 |
+
+排查过程排除了其它可能：抖音 39.3.0（版本很新，不是接口下线）、`api.amemv.com` ping 7.8ms、
+首页视频流正常播放、账号登录态正常（个人页能进、有粉丝数）、搜索页首屏热榜和"猜你想看"也能加载。
+只有**搜索结果接口**失败，所以判定为搜索维度的日配额限制。切换飞行模式换出口 IP 也无效（仍是同一出口）。
+
+因此节流策略按"两个层次"重写：
+
+1. **单次失败**（`-20013`）→ 仍按临时风控冷却 15 分钟，因为真网络抖动也会长这样；
+2. **当日连续第 2 次失败** → 判定配额耗尽，直接锁到**次日 00:00 + 0–10 分钟抖动**，
+   调度器改报「今日搜索配额已用尽，距次日配额重置约 X 小时 Y 分」；
+3. 命中 `-40001` → 立即锁到次日，不再点"重试"（重试只会多打一次接口，加深风控）。
+
+节流状态（当日计数、是否配额耗尽、锁定的解禁时刻）持久化在 `target/search-guard-state.properties`，
+进程重启后会恢复，避免"重启 → 又白撞两次接口 → 白等 15 分钟"的循环。
+可用 `DOUYIN_SEARCH_STATE_FILE` 指定其它路径。
+
+> 配额是按抖音自然日重置的，**一旦打满当天就没法再采**。遇到这个提示只能等到次日，
+> 或换一个抖音账号登录。日常跑量请用 `DOUYIN_SEARCH_MAX_PER_DAY` 把水位压在安全区间。
+
+配置与验证记录见 [雷电模拟器接入](docs/douyin-emulator.md)。
+
+Windows 上模拟器采集的调整记录见 [模拟器采集接入](docs/douyin-emulator.md)。
 
 ## 本次剥离
 

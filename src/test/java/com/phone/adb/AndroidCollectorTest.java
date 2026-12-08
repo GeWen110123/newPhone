@@ -43,29 +43,53 @@ class AndroidCollectorTest {
             }
         }
     }
-    @Test void privateAdbServerIsSharedByShellRecordingAndAppium() {
+    @Test void privateAdbServerIsSharedByShellRecordingAndAppium() throws Exception {
         String oldPort = System.getProperty("ADB_SERVER_PORT");
         String oldPath = System.getProperty("ADB_PATH");
+        Path adb = Files.createTempFile("adb-test", System.getProperty("os.name").startsWith("Windows") ? ".exe" : "");
         try {
             System.setProperty("ADB_SERVER_PORT", "5068");
-            System.setProperty("ADB_PATH", "F:/D3SereinLab/sdk-win/platform-tools/adb.exe");
+            System.setProperty("ADB_PATH", adb.toString());
             AndroidCollector collector = AndroidCollector.current();
-            assertEquals(List.of("F:/D3SereinLab/sdk-win/platform-tools/adb.exe", "-P", "5068"),
+            assertEquals(List.of(adb.toString(), "-P", "5068"),
                     collector.adbPrefix());
-            assertEquals(5068, collector.capabilities("emulator-5668").getCapability("adbPort"));
-            assertEquals(true, collector.capabilities("emulator-5668").getCapability("suppressKillServer"));
-            assertEquals("emulator-5668", collector.capabilities("emulator-5668").getCapability("udid"));
+            assertEquals(5068, collector.capabilities("emulator-5554").getCapability("adbPort"));
+            assertEquals(true, collector.capabilities("emulator-5554").getCapability("suppressKillServer"));
+            assertEquals("emulator-5554", collector.capabilities("emulator-5554").getCapability("udid"));
             System.setProperty("ADB_SERVER_PORT", "5037");
             assertEquals(5037, collector.capabilities("emulator-5554").getCapability("adbPort"));
             assertNull(collector.capabilities("emulator-5554").getCapability("suppressKillServer"));
             for (String invalid : List.of("0", "65536", "5068 & echo invalid", "invalid")) {
                 System.setProperty("ADB_SERVER_PORT", invalid);
                 assertThrows(IllegalArgumentException.class, collector::adbPrefix);
-                assertThrows(IllegalArgumentException.class, () -> collector.capabilities("emulator-5668"));
+                assertThrows(IllegalArgumentException.class, () -> collector.capabilities("emulator-5554"));
             }
         } finally {
             restoreProperty("ADB_SERVER_PORT", oldPort);
             restoreProperty("ADB_PATH", oldPath);
+            Files.deleteIfExists(adb);
+        }
+    }
+
+    @Test void adbPathFallsBackToDiscoveredExecutableWhenConfiguredFileIsMissing() {
+        String oldPath = System.getProperty("ADB_PATH");
+        try {
+            System.setProperty("ADB_PATH", "C:/definitely-not-installed/adb.exe");
+            // 配置失效时不应抛出 "CreateProcess error=2"，而是继续搜索或给出可操作的提示。
+            String resolved = assertDoesNotThrowOrExplain(AndroidCollector::resolveAdbExecutable);
+            if (resolved != null) assertTrue(Files.isRegularFile(Path.of(resolved)));
+        } finally {
+            restoreProperty("ADB_PATH", oldPath);
+        }
+    }
+
+    /** 本机可能未安装 adb：找不到时应是带指引的 IllegalStateException，而不是空指针或 IO 异常。 */
+    private static String assertDoesNotThrowOrExplain(java.util.function.Supplier<String> supplier) {
+        try {
+            return supplier.get();
+        } catch (IllegalStateException e) {
+            assertTrue(e.getMessage().contains("ADB_PATH"), e.getMessage());
+            return null;
         }
     }
 

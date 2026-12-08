@@ -25,6 +25,11 @@ public class VideoServiceImpl implements IVideoService {
         return videoMapper.countVideos(douyinId);
     }
 
+    @Override
+    public long countVideosStrict(String douyinId) {
+        return videoMapper.countVideosStrict(douyinId);
+    }
+
     /**
      * 查询video
      *

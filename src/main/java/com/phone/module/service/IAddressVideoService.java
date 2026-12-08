@@ -13,6 +13,7 @@ public interface IAddressVideoService
 {
     int updateCrawledAddressVideo(AddressVideo video);
     long countAddressVideos(String address);
+    List<AddressVideo> selectCrawledVideosAtAddress(String address);
 
     /**
      * 查询地址视频总

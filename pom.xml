@@ -58,7 +58,12 @@
     <dependency><groupId>org.springframework.security</groupId><artifactId>spring-security-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>
   </dependencies>
-  <build><directory>${phone.build.directory}</directory><finalName>phone</finalName><plugins>
+  <build><directory>${phone.build.directory}</directory><finalName>phone</finalName>
+    <pluginManagement><plugins>
+      <!-- 显式钉住 site 插件版本：不钉会继承 Maven 安装目录的超级 POM（3.8.1 为 3.3），换 Maven 版本即漂移。 -->
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-site-plugin</artifactId><version>3.3</version></plugin>
+    </plugins></pluginManagement>
+    <plugins>
     <plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId><configuration><mainClass>com.phone.PhoneApplication</mainClass></configuration></plugin>
   </plugins></build>
 </project>

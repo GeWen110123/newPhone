@@ -4,7 +4,7 @@ param(
     [string]$JarPath = 'target\phone.jar',
     [string]$AdbPath = $env:ADB_PATH,
     [ValidateRange(1, 65535)][int]$AdbServerPort = $(if ($env:ADB_SERVER_PORT) { [int]$env:ADB_SERVER_PORT } else { 5037 }),
-    [string]$AppiumUrl = $(if ($env:APPIUM_URL) { $env:APPIUM_URL } else { 'http://127.0.0.1:4723/wd/hub' })
+    [string]$AppiumUrl = $(if ($env:APPIUM_URL) { $env:APPIUM_URL } else { 'http://127.0.0.1:4725/wd/hub' })
 )
 
 $ErrorActionPreference = 'Stop'

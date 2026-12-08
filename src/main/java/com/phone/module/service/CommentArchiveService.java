@@ -49,14 +49,12 @@ public class CommentArchiveService {
                 && Objects.equals(metadata, row.get("json_string")));
         if (!current) return false;
         Set<List<String>> seen = new HashSet<>();
-        Set<List<String>> snapshot = new HashSet<>();
         jdbc.query("select user_uid, nickname, comment_text, reply_to, comment_time from comment where uid = ?",
                 rs -> { seen.add(identity(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5))); }, uid);
         for (JsonNode node : array) {
             if (!node.isObject()) throw new IllegalArgumentException("评论元素不是对象 uid=" + uid);
             List<String> identity = identity(node.path("user_uid").asText(), node.path("nickname").asText(),
                     node.path("text").asText(), node.path("replyTo").asText(), node.path("time").asText());
-            snapshot.add(identity);
             if (!seen.add(identity)) continue;
             Comment c = new Comment();
             c.setUid(uid); c.setUserDouyin(author);
@@ -75,7 +73,7 @@ public class CommentArchiveService {
         JsonNode old = metadata == null || metadata.isEmpty() ? null : mapper.readTree(metadata);
         ObjectNode updated = old != null && old.isObject() ? (ObjectNode) old : mapper.createObjectNode();
         updated.put("comments_imported", true);
-        updated.put("comments_imported_count", snapshot.size());
+        updated.put("comments_imported_count", seen.size());
         List<Object> args = new ArrayList<>();
         args.add(mapper.writeValueAsString(updated));
         args.addAll(Arrays.asList(key));

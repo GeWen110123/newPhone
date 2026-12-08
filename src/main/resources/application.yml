@@ -38,18 +38,33 @@ phone:
   scheduler-enabled: ${DOUYIN_SCHEDULER_ENABLED:true}
   scheduler-device-id: "${DOUYIN_SCHEDULER_DEVICE_ID:}"
   maintenance-enabled: ${DOUYIN_MAINTENANCE_ENABLED:false}
-  cors-origins: ${CORS_ORIGINS:http://localhost:5555}
-  # D3 采集端虚拟机模板：任务只在模拟器实例上执行，不再连接真机 ADB。
-  # Serial/ADB 端口优先从一键部署回执读取，下面的值仅作为回执缺失时的兜底。
+  cors-origins: ${CORS_ORIGINS:http://localhost:5566}
+  # 采集端模拟器：雷电模拟器 9。ADB 默认走本机 5555/5037，序列号为 emulator-5554。
+  # 雷电本地 ADB 端口 = 5555 + 实例序号*2；前端开发服务不能占用该端口（已改为 5566）。
   emulator:
     enabled: ${DOUYIN_EMULATOR_ENABLED:true}
-    instance-name: "${D3_INSTANCE_NAME:collector-new}"
-    serial: "${D3_DEVICE_SERIAL:emulator-5668}"
-    adb-server-port: ${D3_ADB_SERVER_PORT:5068}
-    appium-url: "${D3_APPIUM_URL:http://127.0.0.1:4725/wd/hub}"
-    lab-root: "${D3_LAB_ROOT:F:/D3SereinLab}"
-    start-script: "${D3_START_SCRIPT:run-d3.ps1}"
-    auto-start: ${D3_EMULATOR_AUTO_START:false}
+    instance-name: "${LDPLAYER_INSTANCE_NAME:}"
+    instance-index: ${LDPLAYER_INSTANCE_INDEX:0}
+    serial: "${EMULATOR_SERIAL:emulator-5554}"
+    adb-server-port: ${ADB_SERVER_PORT:5037}
+    appium-url: "${APPIUM_URL:http://127.0.0.1:4725/wd/hub}"
+    home: "${LDPLAYER_HOME:C:/leidian/LDPlayer9}"
+    start-script: "${EMULATOR_START_SCRIPT:run-ldplayer.ps1}"
+    auto-start: ${EMULATOR_AUTO_START:false}
+  # 抖音搜索节流：连续搜索过密会触发"操作频繁"风控，甚至升级为滑块验证。
+  search-guard:
+    min-interval-seconds: ${DOUYIN_SEARCH_MIN_INTERVAL:25}
+    jitter-seconds: ${DOUYIN_SEARCH_JITTER:20}
+    max-per-hour: ${DOUYIN_SEARCH_MAX_PER_HOUR:15}
+    # 日配额上限。实测单日 278 次搜索后抖音直接提示"今日搜索次数已达上限(-40001)"，
+    # 配额按自然日重置，所以这里必须留足余量，超了就是整天停摆。
+    max-per-day: ${DOUYIN_SEARCH_MAX_PER_DAY:80}
+    block-cooldown-seconds: ${DOUYIN_SEARCH_BLOCK_COOLDOWN:900}
+  # 设备熔断：抖音在 houdini 上崩溃属于环境级故障，连续失败后暂停下发任务，
+  # 避免把每个任务的 30 次重试在半小时内耗尽。
+  device-guard:
+    crash-threshold: ${DOUYIN_DEVICE_CRASH_THRESHOLD:3}
+    pause-seconds: ${DOUYIN_DEVICE_PAUSE:900}
 token:
   header: Authorization
   secret: "${TOKEN_SECRET:replace-with-a-long-random-secret}"
