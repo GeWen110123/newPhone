@@ -41,6 +41,9 @@ public class VideoTags extends BaseEntity
     private String userId;
     private  Account account;
 
+    /** 人员 AI 侧写状态（非表字段）：null 未侧写，0生成中 1已完成 2失败 */
+    private String personaStatus;
+
     public String getAddress() {
         return address;
     }
@@ -87,6 +90,14 @@ public class VideoTags extends BaseEntity
 
     public void setAccount(Account account) {
         this.account = account;
+    }
+
+    public String getPersonaStatus() {
+        return personaStatus;
+    }
+
+    public void setPersonaStatus(String personaStatus) {
+        this.personaStatus = personaStatus;
     }
 
     public Long getTaskId() {

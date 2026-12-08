@@ -8,6 +8,9 @@ import org.openqa.selenium.Point;
 import org.openqa.selenium.interactions.PointerInput;
 import org.openqa.selenium.interactions.Sequence;
 import org.openqa.selenium.support.ui.WebDriverWait;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.*;
 import java.util.logging.Logger;
@@ -37,6 +40,69 @@ public class DouyinAddressCrawler {
     // ===========================
     public boolean startDouyin() {
         return DouyinApp.openHome(driver);
+    }
+
+    /**
+     * 地点详情页加载失败的页面：白色半屏面板写着"网络错误 / 当前无网络，请检查后重试 / 刷新"。
+     *
+     * <p>2026-12-08 实测：点视频里的地点标签后，所有地址都会落到这一页。
+     * 旧代码只判断"是不是团购页"，其它页面一律当成功，于是把错误页当成地点视频页继续采集，
+     * 结果地址任务全是空数据。必须在这里拦下来。</p>
+     */
+    private static final String POI_ERROR_TEXT_XPATH =
+            "//*[@text='网络错误' or @text='当前无网络，请检查后重试'"
+                    + " or contains(@text,'当前无网络')]";
+    private static final String POI_REFRESH_XPATH = "//*[@text='刷新' and @clickable='true']";
+
+    private boolean isPoiNetworkError() {
+        try {
+            boolean errorText = driver.findElementsByXPath(POI_ERROR_TEXT_XPATH).stream()
+                    .anyMatch(MobileElement::isDisplayed);
+            boolean refreshBtn = driver.findElementsByXPath(POI_REFRESH_XPATH).stream()
+                    .anyMatch(MobileElement::isDisplayed);
+            // 两个条件都要满足：评论正文里偶尔也会出现"网络错误"四个字，单凭文字会误判。
+            return errorText && refreshBtn;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 点一次"刷新"再等页面重载；返回 true 表示错误页已经消失。 */
+    private boolean retryPoiNetworkError(String address) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            savePoiDiag("poi_network_error", address, attempt);
+            try {
+                List<MobileElement> refresh = driver.findElementsByXPath(POI_REFRESH_XPATH);
+                Optional<MobileElement> btn = refresh.stream().filter(MobileElement::isDisplayed).findFirst();
+                if (btn.isEmpty()) return false;
+                btn.get().click();
+                sleep(4000);
+            } catch (Exception e) {
+                logger.warning("地点页刷新失败 attempt=" + attempt + " error=" + e.getMessage());
+                return false;
+            }
+            if (!isPoiNetworkError()) {
+                logger.info("地点页刷新后恢复正常: " + address + " attempt=" + attempt);
+                return true;
+            }
+        }
+        savePoiDiag("poi_network_error_final", address, 2);
+        return false;
+    }
+
+    /** 地点页异常时留一份现场，便于区分"H5 挂了"和"点错卡片"。 */
+    private void savePoiDiag(String prefix, String address, int attempt) {
+        try {
+            String src = driver.getPageSource();
+            Path dir = Paths.get(DouyinPathUtils.resolve("address"));
+            Files.createDirectories(dir);
+            String safe = address == null ? "unknown" : address.replaceAll("[^a-zA-Z0-9_\\u4e00-\\u9fa5-]", "_");
+            Path file = dir.resolve(prefix + "_" + safe + "_" + attempt + "_" + System.currentTimeMillis() + ".xml");
+            Files.writeString(file, src == null ? "" : src);
+            logger.warning("地点页异常源码已留存: " + file);
+        } catch (Exception e) {
+            logger.fine("留存地点页异常源码失败: " + e.getMessage());
+        }
     }
 
     /** 团购/商品列表页标志：出现"去抢购"按钮或团购搜索框，说明点错了地点词条。 */
@@ -125,6 +191,8 @@ public class DouyinAddressCrawler {
             AnrGuard.recover(driver);
 
             if (findAndClickAddress(accountName)) {
+                // 半屏地点页渲染慢，先等它真出来再判；不能点完 800ms 就当成功。
+                sleep(1500);
                 // 校验落地页：新版搜索结果里"XX团购"词条也含地点名，点进去是团购列表，
                 // 不是地点视频页。若误入团购页则回退，继续寻找真正的地点标签。
                 if (isOnGroupBuyPage()) {
@@ -134,6 +202,17 @@ public class DouyinAddressCrawler {
                     sleep(800);
                     swipeCount++;
                     continue;
+                }
+                // ✅ 地点详情页本身可能加载失败（白色半屏"网络错误/当前无网络/刷新"）。
+                // 这不是"没有视频"，而是抖音的地点页在当前环境/账号下根本打不开：先刷新，
+                // 刷新不成不要继续点下一个地点标签（点多少次都是同一张错误页），
+                // 直接退回搜索结果视频流，让 addressVideosAndComments 沿搜索结果继续采集。
+                if (isPoiNetworkError()) {
+                    logger.warning("点击地点标签后落到【网络错误】页: " + accountName);
+                    if (!retryPoiNetworkError(accountName)) {
+                        logger.warning("地点详情页持续网络错误，改用搜索结果视频流兜底: " + accountName);
+                        return enterSearchVideoFallback(accountName);
+                    }
                 }
                 logger.info("成功进入地址视频页: " + accountName);
                 swipeUp();
@@ -151,6 +230,49 @@ public class DouyinAddressCrawler {
 
         logger.warning("滑动达到上限，仍未找到地址: " + accountName);
         return false;
+    }
+
+    /**
+     * 地点详情页打不开时的兜底：回到搜索结果，进入“视频”分类并点开第一条视频。
+     *
+     * <p>2026-12-08 现场：地点标签点开后固定是“网络错误 / 当前无网络 / 刷新”，
+     * 换视频、换地址、换模拟器都一样。继续在错误页上点下一个地点标签没有意义，
+     * 必须退回搜索结果视频流，让 addressVideosAndComments 沿搜索结果继续采集。</p>
+     */
+    private boolean enterSearchVideoFallback(String address) {
+        logger.warning("进入搜索结果视频流兜底: " + address);
+        // 先关掉半屏错误页。back 可能回到视频详情页，也可能直接回搜索结果。
+        try {
+            driver.navigate().back();
+            sleep(1200);
+        } catch (Exception e) {
+            logger.fine("关闭地点错误页失败: " + e.getMessage());
+        }
+        // 情况 A：back 回到了某个视频详情页（通常就是带地点标签的那条），直接沿当前视频流采。
+        if (isVideoPage()) {
+            logger.info("兜底：已回到视频详情页，按当前视频流采集");
+            return true;
+        }
+        // 情况 B：回到了搜索结果页/首页，切到视频分类再点第一条视频。
+        boolean onVideoTab = selectVideoTab();
+        for (int i = 0; i < 2 && !onVideoTab; i++) {
+            try {
+                driver.navigate().back();
+                sleep(800);
+            } catch (Exception ignored) {
+            }
+            onVideoTab = selectVideoTab();
+        }
+        if (!onVideoTab) {
+            logger.warning("兜底失败：未能回到搜索结果的视频分类");
+            return false;
+        }
+        if (!clickFirstAddress()) {
+            logger.warning("兜底失败：搜索结果视频分类里没有可进入的视频");
+            return false;
+        }
+        logger.info("兜底成功：已进入搜索结果的第一条视频");
+        return true;
     }
 
     public boolean swipeUp() {

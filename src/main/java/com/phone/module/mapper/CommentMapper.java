@@ -1,6 +1,7 @@
 package com.phone.module.mapper;
 
 import java.util.List;
+import org.apache.ibatis.annotations.Param;
 import com.phone.module.domain.Comment;
 
 /**
@@ -28,6 +29,12 @@ public interface CommentMapper
     public List<Comment> selectCommentList(Comment comment);
     public List<Comment> selectCommentListByUser(Comment comment);
     public List<Comment> selectCommentList200(Comment comment);
+
+    /**
+     * 取某人最近若干条已入库评论（AI 侧写用）。
+     */
+    public List<Comment> selectRecentCommentsByUser(@Param("douyinId") String douyinId,
+                                                    @Param("limit") int limit);
 
     /**
      * 新增抖音视频评论

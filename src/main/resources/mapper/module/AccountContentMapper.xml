@@ -34,6 +34,13 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         order by count desc
     </select>
     
+    <select id="selectTopAccountsByName" resultMap="AccountContentResult">
+        <include refid="selectAccountContentVo"/>
+        where account_name = #{accountName}
+        order by `count` desc
+        limit #{limit}
+    </select>
+
     <select id="selectAccountContentById" parameterType="Long" resultMap="AccountContentResult">
         <include refid="selectAccountContentVo"/>
         where id = #{id}

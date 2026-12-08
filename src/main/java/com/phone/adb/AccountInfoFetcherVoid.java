@@ -304,9 +304,38 @@ public class AccountInfoFetcherVoid {
     private boolean swipeToNextVideo() {
         // 下滑手势本身没有 UI 反馈，日志里看不见，事后排查"某条视频为什么没往下走"只能靠猜，
         // 所以每次滑动都留一行带时间戳的记录。
+        String before = currentVideoSignature();
         boolean ok = swipeUp();
         logger.info(ok ? "下滑到下一条视频（0.75h → 0.25h，500ms）" : "下滑失败，无法继续取下一条视频");
-        return ok;
+        if (!ok || before.isEmpty()) return ok;
+        // ✅ 滑动到位没到位必须验证。页面栈被评论区污染后（收尾停在评论者主页上），
+        //    这一次下滑会落在面板/主页上、视频根本没换，而调用方拿到 uid 不变只会得出一句
+        //    "已滑回本轮第一条作品，作品已到底"，于是 6 条目标只采 1 条就收工（2026-12-08 现场）。
+        //    只在"两侧签名都读得到且完全相同"时补滑一次，读不到就不猜，绝不多滑把视频跳过去。
+        String after = currentVideoSignature();
+        for (int retry = 0; retry < 1 && !after.isEmpty() && before.equals(after); retry++) {
+            logger.warning("下滑后仍是同一条视频（" + before + "），补滑一次");
+            if (!swipeUp()) return false;
+            after = currentVideoSignature();
+        }
+        return true;
+    }
+
+    /** 当前视频的可比较指纹：优先文案，读不到再退回 uid；两者都读不到就返回空（表示"别猜"）。 */
+    private String currentVideoSignature() {
+        try {
+            MobileElement descEl = null;
+            try {
+                descEl = driver.findElement(By.id("com.ss.android.ugc.aweme:id/desc"));
+            } catch (Exception ignored) {
+            }
+            String desc = normalize(safeText(descEl));
+            if (!desc.isEmpty()) return desc;
+            Object uid = getVideoUniqueId().get("uid");
+            return uid == null ? "" : uid.toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     // ---------------------------------------------------------
@@ -832,6 +861,45 @@ public class AccountInfoFetcherVoid {
 
         logger.warning("地址视频页未找到可进入详情页的视频卡片");
         return false;
+    }
+
+    /**
+     * 地点详情页加载失败的白色半屏面板："网络错误 / 当前无网络，请检查后重试 / 刷新"。
+     * 两个特征同时命中才算，避免把视频文案里的"网络错误"当成错误页。
+     */
+    private boolean isPoiNetworkErrorPage() {
+        try {
+            boolean error = driver.findElements(By.xpath(
+                    "//*[@text='网络错误' or @text='当前无网络，请检查后重试' or contains(@text,'当前无网络')]"))
+                    .stream().anyMatch(MobileElement::isDisplayed);
+            boolean refresh = driver.findElements(By.xpath("//*[@text='刷新' and @clickable='true']"))
+                    .stream().anyMatch(MobileElement::isDisplayed);
+            return error && refresh;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 地点页错误面板挡住视频页时，先 back 关掉它。
+     *
+     * <p>2026-12-08 现场：地点标签点开固定是“网络错误/当前无网络/刷新”，
+     * 代码如果直接抛异常，任务会一直重试同一张错误页；先尝试关掉面板，
+     * 关掉后通常能回到带地点标签的视频详情页，继续沿视频流采集。</p>
+     *
+     * @return true 表示当前已经不在错误页
+     */
+    private boolean dismissPoiNetworkErrorPage() {
+        if (!isPoiNetworkErrorPage()) return true;
+        try {
+            driver.navigate().back();
+            Thread.sleep(1000);
+            logger.info("已尝试关闭地点页错误面板");
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            logger.fine("关闭地点页错误面板失败: " + e.getMessage());
+        }
+        return !isPoiNetworkErrorPage();
     }
 
     private boolean isOnVideoDetailPage() {
@@ -2752,6 +2820,17 @@ public class AccountInfoFetcherVoid {
             logger.warning("当前落在团购页而非地点视频页，中止本轮等待重试");
             throw new IllegalStateException("落地页为团购页，停止本轮等待重试");
         }
+        // 2026-12-08 现场：地点页显示"网络错误/当前无网络/刷新"，页面根本没加载出来。
+        // 先 back 关掉错误面板；关掉后通常回到带地点标签的视频详情页，继续采集。
+        // 关不掉才中止本轮，避免把错误页当成作品区空跑。
+        if (isPoiNetworkErrorPage()) {
+            if (dismissPoiNetworkErrorPage()) {
+                logger.info("地点页错误面板已关闭，继续按当前视频流采集");
+            } else {
+                logger.warning("当前落在地点页【网络错误】页面且无法关闭，中止本轮等待重试");
+                throw new IllegalStateException("地点详情页网络错误，停止本轮等待重试");
+            }
+        }
 
         if (!isOnVideoDetailPage()) {
             // 地点页 RecyclerView 渲染慢（代理网络/模拟器性能），找不到卡片时等待重试
@@ -3050,6 +3129,17 @@ public class AccountInfoFetcherVoid {
                 || exists("//*[contains(@text,'团购') and contains(@text,'搜索')]")) {
             logger.warning("当前落在团购页而非地点视频页，中止本轮等待重试");
             throw new IllegalStateException("落地页为团购页，停止本轮等待重试");
+        }
+        // 2026-12-08 现场：地点页显示"网络错误/当前无网络/刷新"，页面根本没加载出来。
+        // 先 back 关掉错误面板；关掉后通常回到带地点标签的视频详情页，继续采集。
+        // 关不掉才中止本轮，避免把错误页当成作品区空跑。
+        if (isPoiNetworkErrorPage()) {
+            if (dismissPoiNetworkErrorPage()) {
+                logger.info("地点页错误面板已关闭，继续按当前视频流采集");
+            } else {
+                logger.warning("当前落在地点页【网络错误】页面且无法关闭，中止本轮等待重试");
+                throw new IllegalStateException("地点详情页网络错误，停止本轮等待重试");
+            }
         }
 
         if (!isOnVideoDetailPage()) {

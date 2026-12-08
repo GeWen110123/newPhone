@@ -36,6 +36,14 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
                touxiang, zhuye, comment_text, reply_to, comment_time, status, create_time from comment
     </sql>
 
+    <select id="selectRecentCommentsByUser" resultMap="CommentResult">
+        <include refid="selectCommentVo"/>
+        where user_douyin = #{douyinId}
+          and status = '1'
+        order by id desc
+        limit #{limit}
+    </select>
+
     <select id="selectCommentList200" parameterType="Comment" resultMap="CommentResult">
         select id, uid, user_douyin from comment
         <where>

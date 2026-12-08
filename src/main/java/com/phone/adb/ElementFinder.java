@@ -96,7 +96,6 @@ public class ElementFinder {
                     if (text != null) {
                         text = text.trim();
                         if (!text.isEmpty() && (filter == null || filter.test(text))) {
-                            logger.info("[XML解析-" + tag + "] 命中: " + text);
                             return text;
                         }
                     }

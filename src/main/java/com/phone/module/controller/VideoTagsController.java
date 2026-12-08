@@ -47,6 +47,8 @@ public class VideoTagsController extends BaseController {
     private IVideoService videoService;
     @Autowired
     private IAddressVideoService addressVideoService;
+    @Autowired
+    private IAiPersonaService aiPersonaService;
 
     /**
      * 查询VideoTags列表
@@ -55,6 +57,7 @@ public class VideoTagsController extends BaseController {
     public TableDataInfo list(VideoTags videoTags) {
         startPage();
         List<VideoTags> list = videoTagsService.selectVideoTagsList(videoTags);
+        List<String> personaIds = new java.util.ArrayList<>();
         for (VideoTags tags : list) {
             Account account = new Account();
             account.setDouyinId(tags.getDouyinId());
@@ -70,8 +73,19 @@ public class VideoTagsController extends BaseController {
                     && !tags.getTags().contains("综合视频")) {
                 tags.setCounts(accountContentService.selectAccountContentCountSum(tags.getDouyinId()));
                 tags.setVideoCount(Math.toIntExact(videoService.countVideos(tags.getDouyinId())));
+                if (StringUtils.isNotBlank(tags.getDouyinId())) {
+                    personaIds.add(tags.getDouyinId().trim());
+                }
             }else {
                 tags.setVideoCount(Math.toIntExact(addressVideoService.countAddressVideos(tags.getDouyinId())));
+            }
+        }
+        if (!personaIds.isEmpty()) {
+            java.util.Map<String, String> personaStatus = aiPersonaService.selectStatusMap(personaIds);
+            for (VideoTags tags : list) {
+                if (StringUtils.isNotBlank(tags.getDouyinId())) {
+                    tags.setPersonaStatus(personaStatus.get(tags.getDouyinId().trim()));
+                }
             }
         }
         return getDataTable(list);

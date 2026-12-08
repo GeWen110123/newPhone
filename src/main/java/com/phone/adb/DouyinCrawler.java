@@ -619,10 +619,6 @@ public class DouyinCrawler {
                 accountService,douyinTaskService);
         Map<String, Object> info = fetcher.getAccountBasicInfo(type,status,devId,douyinId);
 
-        System.out.println("========== 抖音主页解析结果 ==========");
-        info.forEach((k, v) -> System.out.println(k + " : " + v));
-        System.out.println("===================================");
-
         return info;
     }
 

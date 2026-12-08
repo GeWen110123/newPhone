@@ -41,6 +41,12 @@ public interface VideoMapper
     public List<Video> selectVideoList200(Video video);
 
     /**
+     * 取某账号最近的若干条视频（AI 侧写用，避免把全部作品读入内存）。
+     */
+    public List<Video> selectRecentVideosByDouyin(@Param("douyinId") String douyinId,
+                                                  @Param("limit") int limit);
+
+    /**
      * 新增video
      * 
      * @param video video

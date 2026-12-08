@@ -59,6 +59,13 @@
         </where>
     </select>
 
+    <select id="selectRecentVideosByDouyin" resultMap="VideoResult">
+        <include refid="selectVideoVo"/>
+        where douyin_id = #{douyinId}
+        order by id desc
+        limit #{limit}
+    </select>
+
     <select id="selectVideoList200" parameterType="Video" resultMap="VideoResult">
         <include refid="selectVideoVo"/>
 

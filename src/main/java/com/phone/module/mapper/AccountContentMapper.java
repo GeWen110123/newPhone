@@ -1,6 +1,7 @@
 package com.phone.module.mapper;
 
 import java.util.List;
+import org.apache.ibatis.annotations.Param;
 import com.phone.module.domain.AccountContent;
 
 /**
@@ -27,6 +28,12 @@ public interface AccountContentMapper
      * @return 视频评论账号信息集合
      */
     public List<AccountContent> selectAccountContentList(AccountContent accountContent);
+
+    /**
+     * 取某主账号下互动次数最多的若干人员（AI 侧写用）。
+     */
+    public List<AccountContent> selectTopAccountsByName(@Param("accountName") String accountName,
+                                                       @Param("limit") int limit);
     public List<AccountContent> selectAccountSumList(String accountName);
 
     public List<AccountContent> selectFollowList(String accountName);

@@ -196,7 +196,7 @@ public class ScheduledTask {
             }
 
             if (lockValue == null) {
-                System.out.println("⛔ 设备占用中，本轮跳过 " + devId + " 的排队任务");
+//                System.out.println("⛔ 设备占用中，本轮跳过 " + devId + " 的排队任务");
                 busyDevices.add(devId);
                 continue;   // ❗ 不能 return
             }

@@ -196,6 +196,59 @@ public class VideoCommentsFetcher {
         return false;
     }
 
+    /**
+     * 当前是否停在视频详情页：评论面板没打开，但"评论"入口/进度条还在。
+     *
+     * <p>必须和"评论区面板"分开判：停在详情页时按 back 会直接把这条视频退掉，
+     * 只能重新点评论入口；停在别人主页/搜索页时才该用 back。两者混着判就会多退一层，
+     * 退到主页作品流里，后面连"下一条视频"都滑不动。</p>
+     */
+    private boolean onVideoDetailPage() {
+        return !UiReadGuard.findElements(driver, By.xpath(
+                "//*[@content-desc='进度条' or starts-with(@content-desc,'评论')]"), "判定视频详情页").isEmpty();
+    }
+
+    /**
+     * 把评论区面板找回来；返回 false 表示已经无法用"返回 / 重新点入口"纠正。
+     *
+     * <p>两条真实的现场（2026-12-08 抓到的 comment_stall 源码）：
+     * 点评论者头像跳主页后没回到面板、面板被误触关掉。前者要 back，后者要重新点评论入口。</p>
+     */
+    private boolean restoreCommentPanel() {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            SystemDialogGuard.dismiss(driver);
+            if (onCommentPanel()) return true;
+            if (onVideoDetailPage()) {
+                if (reopenCommentPanel()) return true;
+            } else {
+                UiReadGuard.runQuietly(() -> driver.navigate().back(), "恢复评论区：返回上一层");
+            }
+            try {
+                Thread.sleep(attempt == 0 ? 1200 : 2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return onCommentPanel();
+            }
+            if (onCommentPanel()) return true;
+        }
+        return onCommentPanel();
+    }
+
+    /** 现场页面类型（只用于诊断日志）：面板丢失时最需要知道"现在到底停在哪一页"。 */
+    private String describePage() {
+        try {
+            String src = driver.getPageSource();
+            if (src == null) return "未知";
+            if (src.contains(":id/flq") || src.contains(":id/rj9")) return "评论区";
+            if ((src.contains("抖音号：") || src.contains("抖音号:")) && src.contains("粉丝")) return "用户主页";
+            if (src.contains("综合") && src.contains("用户")) return "搜索结果页";
+            if (src.contains("进度条")) return "视频详情页";
+            return "其他页面";
+        } catch (Exception e) {
+            return "读取失败";
+        }
+    }
+
     /** 留存页面源码便于离线诊断（统一前缀 + 时间戳）。 */
     private void saveCommentDiag(String prefix, String tag) {
         try {
@@ -216,6 +269,17 @@ public class VideoCommentsFetcher {
     /** 单视频评论预算（分钟），0 = 不限制。实例字段便于单测覆盖。 */
     private int commentSessionMinutes = COMMENT_SESSION_MINUTES;
     private static class YieldComments extends RuntimeException { }
+
+    /**
+     * 滚动途中评论区面板丢了（页面被带到评论者主页/搜索页），且恢复不回来。
+     *
+     * <p>以前这种情况不抛异常，表现是"连续 8 屏 0 新增"→ 被判成"滚动停滞"，
+     * 于是把一条 5895 条评论的视频只留了 264 条就换下一个，日志还写着"列表推不动"，
+     * 完全误导排查方向（2026-12-08 现场：停在评论者主页 10 屏）。</p>
+     */
+    static class CommentPanelLostException extends RuntimeException {
+        CommentPanelLostException(String message) { super(message); }
+    }
 
     private void yieldIfWaiting(String device, long started) {
         // 单条视频每轮最多采这么久，到点保存断点让出，下一轮从断点位置继续。
@@ -488,7 +552,7 @@ public class VideoCommentsFetcher {
         }
         if (anchor.length() > 12) anchor = anchor.substring(0, 12);
 
-        // 滑动幅度减半后每屏大约 2 条评论，按"已采条数 / 2"估算要滚的屏数，只多滚 2 屏做保险。
+        // 滑动幅度 0.25 屏时每屏大约 2 条评论，按"已采条数 / 2"估算要滚的屏数，只多滚 2 屏做保险。
         // 既有上界（不会滚过头太多），也不会像全量重扫那样把整轮预算耗在原地。
         int maxSwipes = (int) Math.min(600, Math.max(6, Math.ceil(collected.size() / 2.0) + 2));
         int done = 0;
@@ -562,6 +626,17 @@ public class VideoCommentsFetcher {
      * 单次滑动的纵向幅度（占屏高比例）。原先 0.50 屏一滑，评论列表会被整片带过，
      * 中间条目来不及进入可读区域，实测容易漏采；改为 0.25 屏（约原来的一半），
      * 每屏稳定读到 2~3 条，宁多滑几次也不跳条。
+     *
+     * <p><b>起点固定 0.88 屏（720x1600 下 1408px），不要再下探到 0.97。</b>
+     * 2026-12-08 20:00 实测：详情页/评论面板底部的"发条评论，和大家一起讨论"输入栏
+     * 占据 y≈1500~1575，0.97 屏 = 1552 正好按在这条输入栏上，触摸被输入框消费，
+     * 评论列表一格都不动——日志表现就是 page 一路递增、collected 永远停在首屏那几条。
+     * 同页对照：起点 1552 滑完画面完全没变；起点 1408（0.88 屏）滑完正常滚动。</p>
+     *
+     * <p><b>注意：{@link #SWIPE_FLOOR_RATIO} 与这里是耦合的。</b>
+     * 终点取 {@code max(FLOOR*h, startY - DISTANCE*h)}，当前 0.88-0.25 恰好等于 0.63，
+     * 两者正好卡在边界上。以后若要加大幅度，必须同步下调 FLOOR，否则幅度会被 FLOOR 钳死、
+     * 改 DISTANCE 完全无效。</p>
      */
     private static final double SWIPE_DISTANCE_RATIO = 0.25;
     /** 终点不得高于 0.63 屏：再往上就拖进上半屏视频区，评论面板会被收起。 */
@@ -579,6 +654,7 @@ public class VideoCommentsFetcher {
             Sequence swipe = new Sequence(finger, 1);
             swipe.addAction(finger.createPointerMove(Duration.ZERO, PointerInput.Origin.viewport(), x, startY));
             swipe.addAction(finger.createPointerDown(PointerInput.MouseButton.LEFT.asArg()));
+            // 慢拖 450ms，避免被系统判成 fling（一甩滚过头，中间评论来不及进入可读区）。
             swipe.addAction(finger.createPointerMove(Duration.ofMillis(450),
                     PointerInput.Origin.viewport(), x, endY));
             swipe.addAction(finger.createPointerUp(PointerInput.MouseButton.LEFT.asArg()));
@@ -665,6 +741,10 @@ public class VideoCommentsFetcher {
                 }
             }
             checkpointLoaded = true;
+            // 续采起点条数：用来判断"这一轮到底有没有真的往前推进"。
+            // 面板丢失只算可恢复的页面故障，不该像"滚动停滞"那样吃满 3 轮就把 264 条当成采完了；
+            // 但如果一轮下来一条新增都没有、还丢了面板，那就是真的推不动，才计一轮停滞兜底。
+            int resumedCount = commentsList.size();
             //          打开评论区
             // ✅ 调用方（addressVideosAndComments）可能在页面尚在视频详情页时已预点击评论入口，
             //    先检测面板是否已打开，避免重复查找入口
@@ -1103,6 +1183,26 @@ public class VideoCommentsFetcher {
                 commentsFile = saveCheckpoint(videosDir, uid, devId, totalComments, commentsList, false, stallRounds);
                 LOG.info("评论进度 video=" + uid + " page=" + scrollCount + " collected=" + commentsList.size() + " expected=" + totalComments);
                 if ((totalComments > 0 && commentsList.size() >= totalComments) || (totalComments == 0 && commentRows().isEmpty())) { complete = true; break; }
+                // ✅ 一屏没新增时先确认"还在评论区"。点评论者头像跳主页失败会把页面留在别人主页上，
+                //    这时继续滑只是空滚：实测 page154→163 一直停在同一个评论者主页，collected 卡在 264，
+                //    最后被误判成"滚动停滞"，这条视频的评论就这么整轮丢了。
+                if (!hasNewThisScroll && (commentElements.isEmpty() || !viewportChanged) && !onCommentPanel()) {
+                    String where = describePage();
+                    if (restoreCommentPanel()) {
+                        LOG.info("本屏离开了评论区（当前页面=" + where + "），已恢复面板继续采集 video=" + uid);
+                        noNewCount = 0;
+                        previousViewport = "";
+                        scrollCount++;
+                        continue;
+                    }
+                    // 只有"这一轮一条新增都没有还丢了面板"才计一轮停滞，避免同一个视频被无限重跑；
+                    // 本轮有推进就只保留断点，下一轮从这里接着采。
+                    boolean advanced = commentsList.size() > resumedCount;
+                    if (!advanced) stallRounds++;
+                    saveCommentDiag("comment_panel_lost", uid);
+                    throw new CommentPanelLostException("滚动途中评论区面板丢失且无法恢复（当前页面=" + where
+                            + "，本轮新增=" + (commentsList.size() - resumedCount) + "）");
+                }
                 noNewCount = hasNewThisScroll || viewportChanged ? 0 : noNewCount + 1;
                 // 滚了几屏都没新内容时，先看看是不是有"查看更多/展开更多"这类按钮挡着：
                 // 抖音评论区到一定条数会折叠，需要点一次才继续加载，纯靠滑是滑不出来的。
@@ -1129,15 +1229,19 @@ public class VideoCommentsFetcher {
                     } else {
                         stallRounds++;
                         // 留存滚动停滞时的页面源码：这是"评论停在几百条推不动"的唯一现场证据。
+                        // 日志里同时打出"现在停在哪一页"——真卡在别人主页时，光看 collected 是看不出来的。
                         saveCommentDiag("comment_stall", uid);
+                        String where = describePage();
                         if (stallRounds >= STALL_ROUNDS_LIMIT) {
                             // 连续多轮都推不动，接受现状，避免同一视频被无限重跑。
                             complete = !commentsList.isEmpty();
                             LOG.warning("评论连续 " + stallRounds + " 轮停滞，接受已采结果 video=" + uid
-                                    + " collected=" + commentsList.size() + " expected=" + totalComments);
+                                    + " collected=" + commentsList.size() + " expected=" + totalComments
+                                    + " 当前页面=" + where);
                         } else {
                             LOG.warning("评论滚动停滞（第 " + stallRounds + " 轮），保留断点下一轮续采 video=" + uid
-                                    + " collected=" + commentsList.size() + " expected=" + totalComments);
+                                    + " collected=" + commentsList.size() + " expected=" + totalComments
+                                    + " 当前页面=" + where);
                         }
                     }
                     break;
@@ -1212,6 +1316,11 @@ public class VideoCommentsFetcher {
                 // 无障碍连续读不到界面：设备侧卡死，必须冒到服务层做 force-stop + 重启，
                 // 留在这里只会继续在同一个卡死进程上空转。
                 throw (DouyinNotReadyException) e;
+            } else if (e instanceof CommentPanelLostException) {
+                // 面板丢了、找不回来：不是"评论采完了"，也不是"列表推不动"。保留断点让下一轮续采，
+                // 但要把"停在别人的主页上"这层真实原因写进日志，否则只会看到"只采了 264 条"。
+                LOG.warning("评论区面板丢失，本视频评论保留断点下一轮续采 video=" + uid
+                        + " collected=" + commentsList.size() + " 原因=" + e.getMessage());
             } else if (UiReadGuard.isUnreadable(e)) {
                 // 偶发读不到（主线程被渲染占住）：不是评论采不完，是这一屏读不到。
                 // 保留断点，下一轮从这里续采，不要按"采集失败"记 SEVERE 把整段日志刷成红色。
@@ -1240,10 +1349,20 @@ public class VideoCommentsFetcher {
                         // 判成未采完，整轮中止、同一个视频被反复重跑。
                         SystemDialogGuard.dismiss(driver);
                     }
+                    if (!onCommentPanel()) {
+                        // 停在评论者主页上直接退出，等于把"多出来的一层页面"甩给调用方：
+                        // 2026-12-08 现场就是这里被跳过返回，随后 ensureVideoDetailPage 连按两次 back 才回到
+                        // 详情页，作品网格的位置全丢，下滑还在同一条视频上原地打转，最后被判成"主页只有 1 条作品"，
+                        // 6 条目标只采了 1 条就收工。所以退出前必须先把面板找回来。
+                        if (restoreCommentPanel()) {
+                            LOG.info("退出前已找回评论区面板（当前页面=" + describePage() + "） video=" + uid);
+                        }
+                    }
                     if (onCommentPanel()) {
                         driver.navigate().back();
                     } else {
-                        LOG.warning("退出评论区时面板不可见，跳过返回（保持当前页面） video=" + uid);
+                        LOG.warning("退出评论区时面板不可见，跳过返回（保持当前页面） video=" + uid
+                                + " 当前页面=" + describePage());
                     }
                 } catch (Exception e) {
                     LOG.log(java.util.logging.Level.WARNING, "退出评论区失败 video=" + uid, e);
