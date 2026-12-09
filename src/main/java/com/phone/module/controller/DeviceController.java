@@ -5,13 +5,17 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.servlet.http.HttpServletResponse;
 
+import com.phone.adb.AdbDeviceScanner;
+import com.phone.adb.EmulatorRuntime;
 import com.phone.common.utils.StringUtils;
 import com.phone.module.domain.DeviceGroup;
 import com.phone.module.domain.DeviceLog;
+import com.phone.module.service.DeviceRegistryService;
 import com.phone.module.service.IDeviceGroupService;
 import com.phone.module.service.IDeviceLogService;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -23,6 +27,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import com.phone.common.annotation.Log;
 import com.phone.common.core.controller.BaseController;
@@ -45,6 +50,9 @@ public class DeviceController extends BaseController {
     @Autowired
     private IDeviceService deviceService;
 
+    @Autowired
+    private DeviceRegistryService deviceRegistryService;
+
     /**
      * 查询设备信息综合列表
      */
@@ -52,7 +60,14 @@ public class DeviceController extends BaseController {
     public TableDataInfo list(Device device) {
         startPage();
         List<Device> list = deviceService.selectDeviceList(device);
+        // 模拟器设备的「状态」按 adb devices 实时回填，避免列表上永远显示历史值。
+        // 只回显不写库：列表是高频接口，而且离线不等于设备被移除。
+        Map<String, String> adbStates = list.isEmpty() ? Map.of() : AdbDeviceScanner.states();
         for (Device dev : list) {
+            String code = dev.getDeviceCode() == null ? "" : dev.getDeviceCode().trim();
+            if (!code.isEmpty() && EmulatorRuntime.isEmulatorSerial(code)) {
+                dev.setStatus("device".equals(adbStates.get(code)) ? "1" : "0");
+            }
             DeviceGroup group = new DeviceGroup();
             group.setDevId(dev.getDeviceName() + "_" + dev.getId());
             List<DeviceGroup> groupList = deviceGroupService.selectDeviceGroupList(group);
@@ -94,6 +109,34 @@ public class DeviceController extends BaseController {
     @PostMapping
     public AjaxResult add(@RequestBody Device device) {
         return toAjax(deviceService.insertDevice(device));
+    }
+
+    /**
+     * 扫描 adb devices，返回可登记设备（含是否已登记）。
+     *
+     * @param connect 可选：先 adb connect 一个局域网地址（例如 192.168.1.20:5555），再扫描
+     */
+    @GetMapping("/discover")
+    public AjaxResult discover(@RequestParam(required = false) String connect) {
+        AjaxResult result = AjaxResult.success(deviceRegistryService.discover());
+        if (StringUtils.isNotEmpty(connect)) {
+            result.put("connectResult", AdbDeviceScanner.connect(connect));
+        }
+        return result;
+    }
+
+    /**
+     * 登记一台 adb 设备：探测型号/系统/已装目标应用后写入设备表，并同步采集端包名。
+     */
+    @Log(title = "设备登记" , businessType = BusinessType.INSERT)
+    @PostMapping("/register")
+    public AjaxResult register(@RequestBody Device device) {
+        try {
+            return AjaxResult.success(
+                    deviceRegistryService.register(device.getDeviceCode(), device.getDeviceName()));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return AjaxResult.error(e.getMessage());
+        }
     }
     @Autowired
     private IDeviceLogService deviceLogService;

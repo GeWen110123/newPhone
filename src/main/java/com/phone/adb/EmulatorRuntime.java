@@ -92,12 +92,18 @@ public class EmulatorRuntime {
         return autoStart;
     }
 
-    /** 模拟器设备号：emulator-NNNN 或 127.0.0.1:PORT 形式；真机码不会命中。 */
+    /**
+     * 模拟器设备号：{@code emulator-NNNN} 或 {@code IP:PORT} 形式；真机码不会命中。
+     *
+     * <p>不仅限本机回环地址：蓝叠/雷电可以把 ADB 暴露到局域网（雷电默认监听 0.0.0.0:5555），
+     * 局域网里的机器连上后序列号就是 {@code 192.168.x.x:5555} 这种形式，必须同样按模拟器对待。</p>
+     */
     public static boolean isEmulatorSerial(String deviceId) {
         if (deviceId == null) return false;
         String value = deviceId.trim();
         return value.matches("emulator-\\d{3,5}")
-                || value.matches("(?:127\\.0\\.0\\.1|localhost):\\d{1,5}");
+                || value.matches("(?:\\d{1,3}\\.){3}\\d{1,3}:\\d{1,5}")
+                || value.matches("localhost:\\d{1,5}");
     }
 
     /** 雷电安装目录（含 ldconsole.exe）。 */
@@ -134,6 +140,12 @@ public class EmulatorRuntime {
     }
 
     public Status status(String deviceCode) {
+        String requested = deviceCode == null ? "" : deviceCode.trim();
+        // 请求的是别的模拟器（例如蓝叠 127.0.0.1:5556）时，雷电的 ldconsole 状态与它无关，
+        // 只按 ADB 是否存在 + 是否装了目标应用来判断，避免把雷电的「实例未启动」套到蓝叠上。
+        if (isEmulatorSerial(requested) && !requested.equals(effectiveSerial())) {
+            return adbDeviceStatus(requested);
+        }
         String serial = effectiveSerial();
         boolean running = instanceRunning();
         boolean online = false;
@@ -141,7 +153,7 @@ public class EmulatorRuntime {
         String message;
         try {
             online = AndroidCollector.current().isOnline(serial);
-            if (online) appInstalled = isDouyinInstalled(serial);
+            if (online) appInstalled = isTargetAppInstalled(serial);
         } catch (Exception e) {
             message = "检查模拟器连接失败: " + e.getMessage();
             return new Status(enabled, displayName(), serial, configuredAdbPort, appiumUrl,
@@ -153,7 +165,9 @@ public class EmulatorRuntime {
             message = "雷电实例已启动但 ADB 未就绪，请确认雷电设置中已开启「ADB调试（本地连接）」并使用端口 "
                     + adbLocalPort();
         } else if (!appInstalled) {
-            message = "ADB 已就绪，但设备上未安装抖音（com.ss.android.ugc.aweme）";
+            String appPackage = DeviceProfiles.appPackage(serial);
+            message = "ADB 已就绪，但设备上未安装" + DeviceProfiles.displayName(appPackage)
+                    + "（" + appPackage + "）";
         } else {
             message = "雷电模拟器已就绪";
         }
@@ -164,6 +178,46 @@ public class EmulatorRuntime {
         }
         return new Status(enabled, displayName(), serial, configuredAdbPort, appiumUrl,
                 online, running, appInstalled, false, null, null, null, message);
+    }
+
+    /**
+     * 非雷电模拟器（蓝叠 / 其它 ADB 直连设备）的状态：只看 ADB 连通与目标应用是否安装。
+     *
+     * <p>这类设备没有 ldconsole 实例可查，「runtimeReady」直接用在线状态表达，
+     * 前端沿用同一套字段就不会出现「在线但未就绪」的误判。</p>
+     */
+    private Status adbDeviceStatus(String serial) {
+        boolean online = false;
+        boolean installed = false;
+        try {
+            online = AndroidCollector.current().isOnline(serial);
+            if (online) installed = isTargetAppInstalled(serial);
+        } catch (Exception e) {
+            return new Status(enabled, adbDeviceName(serial), serial, configuredAdbPort, appiumUrl,
+                    false, false, false, false, null, null, null,
+                    "检查设备连接失败: " + e.getMessage());
+        }
+        String appPackage = DeviceProfiles.appPackage(serial);
+        String message;
+        if (!online) {
+            message = "设备未连接：请确认 adb devices 里能看到 " + serial
+                    + "（模拟器需先启动并开启 ADB 调试）";
+        } else if (!installed) {
+            message = "ADB 已就绪，但设备上未安装" + DeviceProfiles.displayName(appPackage)
+                    + "（" + appPackage + "）";
+        } else {
+            message = "ADB 设备已就绪（" + DeviceProfiles.displayName(appPackage) + "）";
+        }
+        return new Status(enabled, adbDeviceName(serial), serial, configuredAdbPort, appiumUrl,
+                online, online, installed, false, null, null, null, message);
+    }
+
+    /** 非雷电设备的展示名：带 IP 的用地址标注，其余用序列号。 */
+    private String adbDeviceName(String serial) {
+        if (serial != null && serial.matches("(?:\\d{1,3}\\.){3}\\d{1,3}:\\d{1,5}")) {
+            return "模拟器 " + serial;
+        }
+        return "ADB 设备 " + serial;
     }
 
     /**
@@ -209,6 +263,15 @@ public class EmulatorRuntime {
 
     /** 雷电窗口本身就是预览；返回把窗口置前的命令，不再依赖 scrcpy。 */
     public String mirrorCommand(String deviceCode) {
+        String requested = deviceCode == null ? "" : deviceCode.trim();
+        if (isEmulatorSerial(requested) && !requested.equals(effectiveSerial())) {
+            // 蓝叠等设备没有 ldconsole，置前只能在它自己的多开管理器里点。
+            return String.join("\n",
+                    "# " + requested + " 不是雷电实例，不能用 ldconsole 置前",
+                    "# 蓝叠：在 BlueStacks 多开管理器里启动该实例，画面直接在它自己的窗口里操作",
+                    "# 采集设备号: " + requested
+                            + "，目标应用: " + DeviceProfiles.appPackage(requested));
+        }
         Path console = ldconsole();
         String executable = Files.isRegularFile(console) ? console.toString() : "ldconsole";
         return String.join("\n",
@@ -251,11 +314,12 @@ public class EmulatorRuntime {
         }
     }
 
-    private boolean isDouyinInstalled(String serial) {
+    private boolean isTargetAppInstalled(String serial) {
         Process process = null;
+        String appPackage = DeviceProfiles.appPackage(serial);
         try {
             process = AndroidCollector.current()
-                    .adb("-s", serial, "shell", "pm", "path", "com.ss.android.ugc.aweme")
+                    .adb("-s", serial, "shell", "pm", "path", appPackage)
                     .redirectErrorStream(true)
                     .start();
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

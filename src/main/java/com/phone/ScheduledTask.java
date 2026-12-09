@@ -34,8 +34,12 @@ import javax.annotation.PostConstruct;
 @Configuration
 @ConditionalOnProperty(prefix = "phone", name = "scheduler-enabled", havingValue = "true")
 public class ScheduledTask {
+    /**
+     * 前端只允许指定一台设备调试（历史行为）；现在同一后端要同时服务雷电（抖音）和蓝叠（TikTok），
+     * 所以按逗号分隔支持多台：{@code emulator-5554,127.0.0.1:5556}。留空表示不限制设备。
+     */
     @Value("${phone.scheduler-device-id:}")
-    private String schedulerDeviceId;
+    private String schedulerDeviceIds;
 
     /** 冷却提示日志的节流时间，避免每分钟刷屏。 */
     private long lastCooldownNotice = 0L;
@@ -46,8 +50,25 @@ public class ScheduledTask {
     /** 已经提示过「抖音号是昵称占位符」的任务，避免每分钟重复刷屏。 */
     private final Set<Long> placeholderWarned = new HashSet<>();
 
+    /** 允许调度的设备码集合；为空表示不限设备（沿用旧行为）。 */
+    private Set<String> deviceScope() {
+        Set<String> scope = new HashSet<>();
+        if (StringUtils.isBlank(schedulerDeviceIds)) return scope;
+        for (String code : schedulerDeviceIds.split(",")) {
+            String trimmed = code.trim();
+            if (!trimmed.isEmpty()) scope.add(trimmed);
+        }
+        return scope;
+    }
+
+    /** 是否处于「指定设备」模式：这种模式下跳过的全量维护任务与设备无关，不能跟着跳过。 */
+    private boolean isDeviceScoped() {
+        return !deviceScope().isEmpty();
+    }
+
     private boolean includesDevice(VideoTags task) {
-        return StringUtils.isBlank(schedulerDeviceId) || schedulerDeviceId.equals(task.getDevId());
+        Set<String> scope = deviceScope();
+        return scope.isEmpty() || scope.contains(task.getDevId());
     }
 
     @Autowired
@@ -82,7 +103,7 @@ public class ScheduledTask {
      */
     @Scheduled(cron = "0 0 0 * * ?")
     private void configureTasks() {
-        if (StringUtils.isNotBlank(schedulerDeviceId)) return;
+        if (isDeviceScoped()) return;
         StrategyTemplate strategyTemplate = strategyTemplateService.selectStrategyTemplateById(1l);
         Set<String> devIdList = new HashSet<>();
         if (StringUtils.isNotEmpty(strategyTemplate.getAllDevIds())) {
@@ -151,7 +172,9 @@ public class ScheduledTask {
         }
         VideoTags videoTags = new VideoTags();
         videoTags.setStatus("0");
-        if (StringUtils.isNotBlank(schedulerDeviceId)) videoTags.setDevId(schedulerDeviceId);
+        Set<String> scope = deviceScope();
+        // 只指定一台设备时仍走库里的精确过滤（省一次全表扫描）；多设备时交给 includesDevice。
+        if (scope.size() == 1) videoTags.setDevId(scope.iterator().next());
         List<VideoTags> list = videoTagsService.selectVideoTagsListASC(videoTags);
 
         // 同一设备一次只跑一个任务：锁被占用的设备只提示一次，不能按任务条数刷屏。
@@ -248,7 +271,8 @@ public class ScheduledTask {
     private void recoverAbnormalTasks() {
 
         VideoTags query = new VideoTags();
-        if (StringUtils.isNotBlank(schedulerDeviceId)) query.setDevId(schedulerDeviceId);
+        Set<String> scope = deviceScope();
+        if (scope.size() == 1) query.setDevId(scope.iterator().next());
         List<VideoTags> listStatus = videoTagsService.selectVideoTagsList(query).stream()
                 .filter(this::includesDevice).collect(Collectors.toList());
 
@@ -308,7 +332,7 @@ public class ScheduledTask {
     // Defer repair until the application is ready; never block web/server startup.
     @Scheduled(initialDelay = 30000, fixedDelay = 1800000)
     public void runOnStartup() throws JsonProcessingException {
-        if (StringUtils.isNotBlank(schedulerDeviceId)) return;
+        if (isDeviceScoped()) return;
         getDouyinidToComment();
     }
 

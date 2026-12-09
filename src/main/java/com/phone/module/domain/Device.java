@@ -30,6 +30,10 @@ public class Device extends BaseEntity
     @Excel(name = "设备名", readConverterExp = "可=修改")
     private String deviceName;
 
+    /** 目标应用包名（抖音 com.ss.android.ugc.aweme / TikTok com.ss.android.ugc.trill） */
+    @Excel(name = "目标应用包名")
+    private String appPackage;
+
     /** 手机型号 */
     @Excel(name = "手机型号")
     private String model;
@@ -123,6 +127,15 @@ public class Device extends BaseEntity
     {
         return deviceName;
     }
+    public void setAppPackage(String appPackage) 
+    {
+        this.appPackage = appPackage;
+    }
+
+    public String getAppPackage() 
+    {
+        return appPackage;
+    }
     public void setModel(String model) 
     {
         this.model = model;
@@ -184,6 +197,7 @@ public class Device extends BaseEntity
             .append("id", getId())
             .append("deviceCode", getDeviceCode())
             .append("deviceName", getDeviceName())
+            .append("appPackage", getAppPackage())
             .append("model", getModel())
             .append("systemVersion", getSystemVersion())
             .append("kernelVersion", getKernelVersion())

@@ -31,8 +31,8 @@ final class DouyinApp {
     private DouyinApp() {}
 
     static boolean openHome(AndroidDriver<?> driver) {
-        String appPackage = AndroidCollector.setting("DOUYIN_APP_PACKAGE", "com.ss.android.ugc.aweme");
         String deviceId = udid(driver);
+        String appPackage = DeviceProfiles.appPackage(deviceId);
         // 崩溃对话框会把整个页面层级顶掉，此时任何查找都只能返回空，先判定再谈首页。
         DouyinAppCrashedException.check(driver, "启动抖音");
 

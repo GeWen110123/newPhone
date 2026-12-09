@@ -8,6 +8,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <result property="id"    column="id"    />
         <result property="deviceCode"    column="device_code"    />
         <result property="deviceName"    column="device_name"    />
+        <result property="appPackage"    column="app_package"    />
         <result property="model"    column="model"    />
         <result property="users"    column="users"    />
         <result property="systemVersion"    column="system_version"    />
@@ -20,7 +21,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     </resultMap>
 
     <sql id="selectDeviceVo">
-        select id, device_code, device_name, model,users, system_version, kernel_version, storage_usage, status, create_time, update_time, last_online_time from device
+        select id, device_code, device_name, app_package, model,users, system_version, kernel_version, storage_usage, status, create_time, update_time, last_online_time from device
     </sql>
 
     <select id="selectDeviceList" parameterType="Device" resultMap="DeviceResult">
@@ -48,6 +49,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <trim prefix="(" suffix=")" suffixOverrides=",">
             <if test="deviceCode != null and deviceCode != ''">device_code,</if>
             <if test="deviceName != null">device_name,</if>
+            <if test="appPackage != null">app_package,</if>
             <if test="model != null">model,</if>
             <if test="users != null">users,</if>
             <if test="systemVersion != null">system_version,</if>
@@ -61,6 +63,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <trim prefix="values (" suffix=")" suffixOverrides=",">
             <if test="deviceCode != null and deviceCode != ''">#{deviceCode},</if>
             <if test="deviceName != null">#{deviceName},</if>
+            <if test="appPackage != null">#{appPackage},</if>
             <if test="model != null">#{model},</if>
             <if test="users != null">#{users},</if>
             <if test="systemVersion != null">#{systemVersion},</if>
@@ -78,6 +81,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <trim prefix="SET" suffixOverrides=",">
             <if test="deviceCode != null and deviceCode != ''">device_code = #{deviceCode},</if>
             <if test="deviceName != null">device_name = #{deviceName},</if>
+            <if test="appPackage != null">app_package = #{appPackage},</if>
             <if test="model != null">model = #{model},</if>
             <if test="users != null">users = #{users},</if>
             <if test="systemVersion != null">system_version = #{systemVersion},</if>

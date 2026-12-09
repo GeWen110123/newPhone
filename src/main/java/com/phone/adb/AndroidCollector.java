@@ -171,11 +171,14 @@ public final class AndroidCollector {
         return hasDeviceState(deviceId);
     }
 
-    /** 本机模拟器的 ADB 端点：TCP 设备号原样返回，emulator-NNNN 映射到 NNNN+1。 */
+    /**
+     * 设备的 ADB 端点：{@code IP:PORT} 原样返回（局域网里的模拟器也一样），
+     * {@code emulator-NNNN} 映射到本机 NNNN+1。
+     */
     private static String tcpEndpoint(String deviceId) {
         String value = deviceId.trim();
         java.util.regex.Matcher tcp = java.util.regex.Pattern
-                .compile("^((?:127\\.0\\.0\\.1|localhost)):(\\d{1,5})$").matcher(value);
+                .compile("^((?:\\d{1,3}\\.){3}\\d{1,3}|localhost):(\\d{1,5})$").matcher(value);
         if (tcp.matches()) {
             int port = Integer.parseInt(tcp.group(2));
             return port >= 1 && port <= 65535 ? value : null;
@@ -376,7 +379,8 @@ public final class AndroidCollector {
         caps.setCapability("automationName", "UiAutomator2");
         caps.setCapability("deviceName", deviceId);
         caps.setCapability("udid", deviceId);
-        caps.setCapability("appPackage", setting("DOUYIN_APP_PACKAGE", "com.ss.android.ugc.aweme"));
+        // 包名按设备取：雷电是抖音、蓝叠是 TikTok，不能把同一台设备的包名下发给另一台。
+        caps.setCapability("appPackage", DeviceProfiles.appPackage(deviceId));
         caps.setCapability("appActivity", setting("DOUYIN_APP_ACTIVITY", ".main.MainActivity"));
         caps.setCapability("noReset", true);
         caps.setCapability("autoLaunch", false);
