@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+"http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.phone.module.mapper.AiModelConfigMapper">
+
+    <resultMap type="AiModelConfig" id="AiModelConfigResult">
+        <result property="id"             column="id"              />
+        <result property="name"           column="name"            />
+        <result property="provider"       column="provider"        />
+        <result property="baseUrl"        column="base_url"        />
+        <result property="apiKey"         column="api_key"         />
+        <result property="model"          column="model"           />
+        <result property="temperature"    column="temperature"     />
+        <result property="maxTokens"      column="max_tokens"      />
+        <result property="timeoutSeconds" column="timeout_seconds" />
+        <result property="enabled"        column="enabled"         />
+        <result property="remark"         column="remark"          />
+        <result property="createBy"       column="create_by"       />
+        <result property="createTime"     column="create_time"     />
+        <result property="updateBy"       column="update_by"       />
+        <result property="updateTime"     column="update_time"     />
+    </resultMap>
+
+    <sql id="selectAiModelConfigVo">
+        select id, name, provider, base_url, api_key, model, temperature, max_tokens,
+               timeout_seconds, enabled, remark, create_by, create_time, update_by, update_time
+        from ai_model_config
+    </sql>
+
+    <select id="selectAiModelConfigList" parameterType="AiModelConfig" resultMap="AiModelConfigResult">
+        <include refid="selectAiModelConfigVo"/>
+        <where>
+            <if test="name != null and name != ''"> and name like concat('%', #{name}, '%')</if>
+            <if test="provider != null and provider != ''"> and provider = #{provider}</if>
+            <if test="model != null and model != ''"> and model like concat('%', #{model}, '%')</if>
+            <if test="enabled != null and enabled != ''"> and enabled = #{enabled}</if>
+        </where>
+        order by id desc
+    </select>
+
+    <select id="selectAiModelConfigById" parameterType="Long" resultMap="AiModelConfigResult">
+        <include refid="selectAiModelConfigVo"/>
+        where id = #{id}
+    </select>
+
+    <select id="selectEnabledConfig" resultMap="AiModelConfigResult">
+        <include refid="selectAiModelConfigVo"/>
+        where enabled = '0'
+        order by update_time desc, id desc
+        limit 1
+    </select>
+
+    <insert id="insertAiModelConfig" parameterType="AiModelConfig" useGeneratedKeys="true" keyProperty="id">
+        insert into ai_model_config
+        <trim prefix="(" suffix=")" suffixOverrides=",">
+            <if test="name != null and name != ''">name,</if>
+            <if test="provider != null">provider,</if>
+            <if test="baseUrl != null and baseUrl != ''">base_url,</if>
+            <if test="apiKey != null and apiKey != ''">api_key,</if>
+            <if test="model != null and model != ''">model,</if>
+            <if test="temperature != null">temperature,</if>
+            <if test="maxTokens != null">max_tokens,</if>
+            <if test="timeoutSeconds != null">timeout_seconds,</if>
+            <if test="enabled != null">enabled,</if>
+            <if test="remark != null">remark,</if>
+            <if test="createBy != null">create_by,</if>
+            <if test="createTime != null">create_time,</if>
+        </trim>
+        <trim prefix="values (" suffix=")" suffixOverrides=",">
+            <if test="name != null and name != ''">#{name},</if>
+            <if test="provider != null">#{provider},</if>
+            <if test="baseUrl != null and baseUrl != ''">#{baseUrl},</if>
+            <if test="apiKey != null and apiKey != ''">#{apiKey},</if>
+            <if test="model != null and model != ''">#{model},</if>
+            <if test="temperature != null">#{temperature},</if>
+            <if test="maxTokens != null">#{maxTokens},</if>
+            <if test="timeoutSeconds != null">#{timeoutSeconds},</if>
+            <if test="enabled != null">#{enabled},</if>
+            <if test="remark != null">#{remark},</if>
+            <if test="createBy != null">#{createBy},</if>
+            <if test="createTime != null">#{createTime},</if>
+        </trim>
+    </insert>
+
+    <update id="updateAiModelConfig" parameterType="AiModelConfig">
+        update ai_model_config
+        <trim prefix="SET" suffixOverrides=",">
+            <if test="name != null and name != ''">name = #{name},</if>
+            <if test="provider != null">provider = #{provider},</if>
+            <if test="baseUrl != null and baseUrl != ''">base_url = #{baseUrl},</if>
+            <if test="apiKey != null and apiKey != ''">api_key = #{apiKey},</if>
+            <if test="model != null and model != ''">model = #{model},</if>
+            <if test="temperature != null">temperature = #{temperature},</if>
+            <if test="maxTokens != null">max_tokens = #{maxTokens},</if>
+            <if test="timeoutSeconds != null">timeout_seconds = #{timeoutSeconds},</if>
+            <if test="enabled != null">enabled = #{enabled},</if>
+            <if test="remark != null">remark = #{remark},</if>
+            <if test="updateBy != null">update_by = #{updateBy},</if>
+            update_time = now()
+        </trim>
+        where id = #{id}
+    </update>
+
+    <delete id="deleteAiModelConfigById" parameterType="Long">
+        delete from ai_model_config where id = #{id}
+    </delete>
+
+    <delete id="deleteAiModelConfigByIds" parameterType="String">
+        delete from ai_model_config where id in
+        <foreach item="id" collection="array" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </delete>
+</mapper>

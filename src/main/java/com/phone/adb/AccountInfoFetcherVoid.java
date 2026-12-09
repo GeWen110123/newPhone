@@ -65,6 +65,24 @@ public class AccountInfoFetcherVoid {
     private static final long BATCH_MAX_MINUTES = longSetting("DOUYIN_BATCH_MINUTES", 30);
 
     /**
+     * 整号一次采完（默认开启）。
+     *
+     * <p>用户 2026-12-09 明确口径：<b>人员任务的这个人的全部作品必须一次采完，不要断断续续</b>。
+     * 之前的表现是"第 4 个视频处理完成"紧接着"本轮已处理 3 条视频，让出设备处理排队任务"，
+     * 任务被打回待执行，下一轮又从主页第一格重新开始——用户看到的就是永远采不完。</p>
+     *
+     * <p>开启后本轮不再按「10 条 / 30 分钟 / 队列有任务」三种条件中途退出，
+     * 一直把作品滑到底（或解析到的作品数）才收工。评论仍按单视频上限 2000 条采到断点为止。</p>
+     *
+     * <p>关掉（{@code DOUYIN_FULL_ACCOUNT_PASS=false}）则退回旧行为：按条数/时长让出设备，
+     * 适合多账号排队、需要在账号之间轮转的场景。</p>
+     */
+    private static final boolean FULL_ACCOUNT_PASS = boolSetting("DOUYIN_FULL_ACCOUNT_PASS", true);
+
+    /** 整号模式下的作品数兜底上限：主页作品数解析失败时用它，避免沿用旧默认 100 条被截断。 */
+    private static final int FULL_ACCOUNT_MAX_VIDEOS = intSetting("DOUYIN_FULL_ACCOUNT_MAX_VIDEOS", 1000);
+
+    /**
      * 「前六条」任务单轮时间上限（分钟）。
      *
      * <p>默认 0 = <b>不限制</b>（用户 2026-12-08 口径：前六条要一次采完，评论也不做时间限制）。
@@ -1971,8 +1989,9 @@ public class AccountInfoFetcherVoid {
         }
 
         if (maxVideos <= 0) {
-            logger.warning("无法解析作品数量，使用默认 100");
-            maxVideos = 100;
+            // 整号模式下不能再退回 100：主页作品数解析失败时，100 会把几百条作品的号截断。
+            maxVideos = FULL_ACCOUNT_PASS ? FULL_ACCOUNT_MAX_VIDEOS : 100;
+            logger.warning("无法解析作品数量，使用默认 " + maxVideos);
         }
 
         // "前六条"按账号累计封顶。跨轮次采集时，每轮都从主页第一格点进去，
@@ -2270,10 +2289,14 @@ public class AccountInfoFetcherVoid {
                 // 下一轮会回来续采。原先是 deferred 就直接 return，表现成"采一条视频就结束"。
                 // 「前六条」例外：一轮必须把 6 条（不足 6 条就全部）采完，否则任务回到待执行、
                 // 下一轮重新搜索这个人，白烧搜索配额，用户看到的就是"第 2 条之后就不下滑了"。
+                // 整号模式（FULL_ACCOUNT_PASS，默认开）同理且更彻底：这个人的作品必须一轮采完，
+                // 任何"本轮已采 N 条就让出"都会让任务回待执行、下一轮从主页第一格重来，
+                // 用户看到的就是"永远只采前几条"。所以整号模式下这三个退出条件全部关掉。
                 index++;
-                boolean batchFull = !firstSix && allVideoData.size() >= BATCH_MAX_VIDEOS;
-                boolean roundTimeout = System.currentTimeMillis() >= roundDeadline;
-                boolean yieldToQueue = !firstSix && shouldYieldToQueue(deviceId, allVideoData.size(), roundStart);
+                boolean batchFull = !firstSix && !FULL_ACCOUNT_PASS && allVideoData.size() >= BATCH_MAX_VIDEOS;
+                boolean roundTimeout = !FULL_ACCOUNT_PASS && System.currentTimeMillis() >= roundDeadline;
+                boolean yieldToQueue = !firstSix && !FULL_ACCOUNT_PASS
+                        && shouldYieldToQueue(deviceId, allVideoData.size(), roundStart);
                 if (batchFull || roundTimeout || yieldToQueue) {
                     if (yieldToQueue) {
                         logger.info("本轮已处理 " + allVideoData.size() + " 条视频，让出设备处理排队任务，稍后继续");
