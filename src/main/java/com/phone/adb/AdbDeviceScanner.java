@@ -12,7 +12,9 @@ import java.util.concurrent.TimeUnit;
  * <p>接入蓝叠后同一台机器上会同时挂着多台设备（雷电 {@code emulator-5554}、蓝叠
  * {@code 127.0.0.1:5556}），设备登记和前端「扫描」都以本类为准，不再假设只有一台。</p>
  *
- * <p>只做只读查询（devices / getprop / df / pm list packages），不启动应用、不改设备状态。</p>
+ * <p>只做只读查询（devices / getprop / df / pm list packages），不启动应用、不改设备状态。
+ * TikTok 采集链路（{@code TikTokDevice}）也复用这里的 {@link #shell(String, String...)}
+ * 下发只读命令，所以 shell 必须对失败返回空串而不是 null，避免调用方直接 NPE。</p>
  */
 public final class AdbDeviceScanner {
     private static final long LIST_TIMEOUT_SECONDS = 20;
@@ -178,7 +180,19 @@ public final class AdbDeviceScanner {
         }
     }
 
-    private static String shell(String serial, String command) {
+    /**
+     * 在指定设备上下发一条只读 shell 命令。
+     *
+     * <p>参数可以写成整串（{@code "pm list packages"}），也可以按 token 拆开
+     * （{@code "pm", "list", "packages"}），统一拼成一条命令交给 {@code adb shell}。
+     * 失败时返回空串：设备登记靠 null 判空，TikTok 采集链路直接 split 输出，
+     * 返回 null 会让后者在建会话阶段就 NPE。</p>
+     */
+    public static String shell(String serial, String... arguments) {
+        if (serial == null || serial.isBlank()) throw new IllegalArgumentException("设备码不能为空");
+        if (arguments == null || arguments.length == 0) return "";
+        String command = String.join(" ", arguments);
+        if (command.isBlank()) return "";
         try {
             List<String> prefix = new ArrayList<>(AndroidCollector.current().adbPrefix());
             prefix.add("-s");
@@ -187,7 +201,7 @@ public final class AdbDeviceScanner {
             prefix.add(command);
             return exec(new ProcessBuilder(prefix).redirectErrorStream(true), List.of(), SHELL_TIMEOUT_SECONDS);
         } catch (Exception e) {
-            return null;
+            return "";
         }
     }
 

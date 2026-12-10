@@ -19,6 +19,9 @@ import java.util.Map;
  * <p>以前设备列表只有手工/历史数据，新接一台模拟器得直接改库。接入蓝叠后需要
  * 「扫描 → 勾选 → 登记」的入口，登记的同时把该设备的目标应用包名（抖音 / TikTok）
  * 写进 {@link DeviceProfiles}，采集端建会话时才能按设备选对包名。</p>
+ *
+ * <p>局域网设备（序列号形如 {@code 192.168.0.27:5555}）在登记前会先尝试 {@code adb connect}，
+ * 否则刚填进来的网络模拟器永远是 offline，登记必然被拒。</p>
  */
 @Service
 public class DeviceRegistryService {
@@ -81,6 +84,10 @@ public class DeviceRegistryService {
             throw new IllegalArgumentException("设备码不能为空");
         }
         String serial = deviceCode.trim();
+        // 网络设备（IP:端口）先尝试连一下，连不上再按离线拒绝，报错信息里带上 connect 结果。
+        if (serial.matches("(?:\\d{1,3}\\.){3}\\d{1,3}:\\d{1,5}")) {
+            AdbDeviceScanner.connect(serial);
+        }
         AdbDeviceScanner.Profile profile = AdbDeviceScanner.describe(serial);
         if (!profile.online()) {
             throw new IllegalStateException("设备 " + serial + " 当前未连接（" + profile.state()

@@ -1,0 +1,744 @@
+package com.phone.adb;
+
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
+import com.phone.module.domain.Video;
+import com.phone.module.service.TikTokStorageService;
+import io.appium.java_client.MobileElement;
+import io.appium.java_client.android.AndroidDriver;
+import org.w3c.dom.Element;
+
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.file.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.function.Predicate;
+import java.util.regex.*;
+
+/** 独立 TikTok 采集链路；ADB 操作 + Appium UI 树，不调用任何抖音选择器或风控状态。 */
+public class TikTokCrawler implements AutoCloseable {
+    private final TikTokDevice device;
+    private final String serial;
+    private final Path output;
+    private final int width;
+    private final int height;
+    private int traceSequence;
+    private int profilesSinceMemoryCheck;
+    private final Map<String, Map<String, Object>> commenterProfiles = new HashMap<>();
+
+    public record Result(List<Map<String, Object>> videos, boolean complete, String message) {}
+
+    public static TikTokCrawler connect(String serial) throws Exception {
+        if ("adb".equalsIgnoreCase(AndroidCollector.setting("TIKTOK_TRANSPORT", "adb"))) {
+            if (!AndroidCollector.current().isOnline(serial)) throw new IllegalStateException("TikTok ADB 设备离线: " + serial);
+            return new TikTokCrawler(new TikTokDevice.Adb(serial), serial, Path.of(DouyinPathUtils.resolve("tiktok")));
+        }
+        var driver = new TikTokCollector().connect(serial);
+        try { return new TikTokCrawler(driver, serial); }
+        catch (Exception e) { driver.quit(); throw e; }
+    }
+
+    public TikTokCrawler(AndroidDriver<MobileElement> driver, String serial) throws Exception {
+        this(new TikTokDevice.Appium(driver, serial), serial, Path.of(DouyinPathUtils.resolve("tiktok")));
+    }
+
+    TikTokCrawler(TikTokDevice device, String serial, Path output) throws Exception {
+        this.device = device; this.serial = serial;
+        this.output = output;
+        TikTokPaths.initialize(output);
+        width = device.width(); height = device.height();
+    }
+
+    public Map<String, Object> account(String username) throws Exception {
+        String expected = TikTokIdentity.username(username);
+        home();
+        // 已在搜索页时直接复用输入框，不能反复返回后误入直播/推荐入口。
+        if (!hasSearchField(page())) click(this::searchEntry, "首页搜索入口");
+        TikTokUi search = await(this::hasSearchField, "搜索输入框");
+        Element field = search.nodes().stream().filter(this::searchField).findFirst().orElseThrow();
+        tap(field);
+        shell("input", "keyevent", "123");
+        List<String> clear = new ArrayList<>(List.of("input", "keyevent"));
+        for (int i = 0; i < 64; i++) clear.add("67");
+        shell(clear.toArray(String[]::new));
+        shell("input", "text", expected);
+        await(ui -> ui.nodes().stream().anyMatch(n -> searchField(n)
+                && expected.equalsIgnoreCase(TikTokUi.label(n))), "核对搜索词");
+        if (!clickOptional(node -> text(node, "Search", "搜索")
+                && !"android.widget.EditText".equals(node.getAttribute("class")))) {
+            shell("input", "keyevent", "66");
+        }
+        pause(1200);
+        for (int attempt = 0; attempt < 12; attempt++) {
+            TikTokUi ui = page();
+            try { return saveProfile(ui.profile(expected), ui); } catch (IllegalStateException ignored) { }
+            // 搜索结果加载后会重排分类，必须按本次页面重新定位并确认 Users 已选中。
+            Optional<Element> users = ui.nodes().stream().filter(n -> text(n, "Users", "用户")).findFirst();
+            boolean usersSelected = ui.nodes().stream().anyMatch(n -> text(n, "Users", "用户")
+                    && "true".equals(n.getAttribute("selected")));
+            if (users.isPresent() && !usersSelected) { tap(users.get()); pause(700); continue; }
+            Optional<Element> candidate = ui.nodes().stream().filter(n -> {
+                String value = TikTokUi.handleLabel(n).replaceFirst("^@", "");
+                return expected.equalsIgnoreCase(value) && !"android.widget.EditText".equals(n.getAttribute("class"));
+            }).sorted(Comparator.comparingInt(n -> id(n, "spw", "unique_id", "user_unique_id") ? 0 : 1)).findFirst();
+            if (candidate.isPresent()) { tap(candidate.get()); pause(700); }
+            else pause(700);
+        }
+        throw new IllegalStateException("搜索结果未精确确认 TikTok 用户: " + expected);
+    }
+
+    private Map<String, Object> saveProfile(Map<String, Object> profile, TikTokUi ui) throws Exception {
+        profile.put("zhuye", screenshot(TikTokPaths.profile(output,"zhuye",UUID.randomUUID().toString())));
+        // Fixture transports need not supply decodable images; real screenshots do.
+        String avatar = avatar(ui, device.screenshot(), "avatar_" + profile.get("id"));
+        if (!avatar.isBlank()) profile.put("touxiang", avatar);
+        return profile;
+    }
+
+    private void home() throws Exception {
+        if (!DeviceProfiles.appPackage(serial).equals(device.currentPackage())) {
+            // 不 force-stop，不冷启动；保留登录态和已运行的 TikTok 进程。
+            device.activate(DeviceProfiles.appPackage(serial));
+            pause(700);
+        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (!DeviceProfiles.appPackage(serial).equals(device.currentPackage())) {
+                device.activate(DeviceProfiles.appPackage(serial)); pause(700); continue;
+            }
+            TikTokUi ui = page();
+            if (ui.nodes().stream().anyMatch(n -> !n.getAttribute("package").isBlank())
+                    && ui.nodes().stream().noneMatch(n -> DeviceProfiles.isTikTokPackage(n.getAttribute("package")))) {
+                pause(500); continue;
+            }
+            if (hasSearchField(ui) || ui.nodes().stream().anyMatch(this::searchEntry)) return;
+            if (ui.nodes().size() < 12) { pause(500); continue; }
+            if (clickOptional(n -> text(n, "Home", "首页"))) { pause(500); continue; }
+            back();
+        }
+        throw new IllegalStateException("TikTok 首页未就绪，请先在蓝叠中打开 TikTok");
+    }
+
+    private boolean hasSearchField(TikTokUi ui) {
+        return ui.nodes().stream().anyMatch(this::searchField);
+    }
+
+    private boolean searchField(Element node) {
+        return appNode(node) && "android.widget.EditText".equals(node.getAttribute("class"))
+                && bounds(node)[3] > 0 && bounds(node)[3] < height / 4;
+    }
+
+    private static boolean appNode(Element node) {
+        String app = node.getAttribute("package");
+        return app.isBlank() || DeviceProfiles.isTikTokPackage(app);
+    }
+
+    private boolean searchEntry(Element node) {
+        if (!appNode(node)) return false;
+        if (text(node, "Search", "搜索") && !"android.widget.EditText".equals(node.getAttribute("class"))) return true;
+        // 当前版本左右图标共用 gk_：左侧是 LIVE，右侧才是搜索，且均无无障碍标签。
+        int[] b = bounds(node);
+        return id(node, "gk_") && "true".equals(node.getAttribute("clickable"))
+                && b[0] >= width * 3 / 4 && b[1] < height / 5;
+    }
+
+    public Result videos(String username, String options, Map<String, Object> profile,
+                         TikTokStorageService storage) throws Exception {
+        List<Video> previous = storage.videos(username);
+        boolean six = options.contains("前六条");
+        long works = Long.parseLong(String.valueOf(profile.getOrDefault("works_count", "-1")));
+        int target = six ? (works >= 0 ? (int) Math.min(6, works) : 6)
+                : works >= 0 ? (int) Math.min(Integer.MAX_VALUE, works) : Integer.MAX_VALUE;
+        Map<String, Video> saved = new LinkedHashMap<>();
+        for (Video video : previous) saved.put(video.getUid(), video);
+        if (target == 0 || enough(previous, options, target)) return new Result(List.of(), true, "已达到目标条数");
+        if (page().has("This account is private", "此账号为私密账号", "这是私密账号")) {
+            throw new IllegalStateException("TikTok 账号为私密账号，无法读取作品");
+        }
+        openFirstVideo();
+        Set<String> visited = new HashSet<>();
+        List<Map<String, Object>> collected = new ArrayList<>();
+        int batchMax = Integer.parseInt(AndroidCollector.setting("TIKTOK_BATCH_MAX_VIDEOS", "10"));
+        int accountMinutes = Integer.parseInt(AndroidCollector.setting("TIKTOK_ACCOUNT_SESSION_MINUTES", "0"));
+        long deadline = accountMinutes <= 0 ? Long.MAX_VALUE : System.nanoTime() + Duration.ofMinutes(accountMinutes).toNanos();
+        for (int scanned = 0; scanned < Math.max(30, saved.size() + batchMax * 4) && collected.size() < batchMax && System.nanoTime() < deadline; scanned++) {
+            TikTokUi ui = await(p -> !p.byId("dro", "like_count", "cn1", "comment_count").isBlank()
+                    || p.nodes().stream().anyMatch(n -> !TikTokUi.videoId(TikTokUi.label(n)).isEmpty()), "作品数据加载");
+            String rawId = currentVideoId(username);
+            if (!visited.add(rawId)) break;
+            String key = TikTokIdentity.videoKey(rawId);
+            Video old = saved.get(key);
+            if (old != null && TikTokStorageService.complete(old, options)) {
+                if (six && visited.size() >= target) break;
+                next(); continue;
+            }
+            // 累计六条封顶；已满时只补采这六条，不再新增第七条。
+            if (six && old == null && saved.size() >= target) {
+                if (visited.size() >= target) break;
+                next(); continue;
+            }
+            Map<String, Object> video = metadata(ui);
+            video.put("raw_id", rawId); video.put("uid", key);
+            video.put("author", TikTokIdentity.username(username));
+            video.put("video_index", old == null ? saved.size() + 1 : old.getVideoIndex());
+            video.put("timestamp", java.time.Instant.now().toString());
+            video.put("screenshot_path", screenshot(TikTokPaths.screenshot(output,((Number)video.get("video_index")).intValue(),System.currentTimeMillis())));
+            if (options.contains("视频") && (old == null || !TikTokStorageService.complete(old, "视频"))) {
+                record(video, rawId);
+            }
+            if (options.contains("评论") && (old == null || !TikTokStorageService.complete(old, "评论"))) {
+                // 录屏先落库，评论继续在本次任务内完整获取；不读取跨轮次评论断点。
+                if (Boolean.TRUE.equals(video.get("recording_complete"))) storage.saveVideo(serial, username, video);
+                try { collectComments(video, rawId, storage, username); }
+                catch (Exception error) { storage.saveVideo(serial, username, video); throw error; }
+            }
+            storage.saveVideo(serial, username, video);
+            JSONObject priorMetadata = old == null || old.getJsonString() == null ? new JSONObject() : JSON.parseObject(old.getJsonString());
+            long priorComments = priorMetadata.getLongValue("comments_imported_count");
+            if (old != null && old.getContent() != null && old.getContent().startsWith("[")) {
+                priorComments = Math.max(priorComments, JSON.parseArray(old.getContent()).size());
+            }
+            int capturedComments = video.get("comments") instanceof List<?> rows ? rows.size() : 0;
+            boolean progress = old == null || Boolean.TRUE.equals(video.get("recording_complete"))
+                    || capturedComments > priorComments
+                    || Boolean.TRUE.equals(video.get("comments_complete")) && !priorMetadata.getBooleanValue("comments_complete");
+            if (progress) collected.add(video);
+            List<Video> current = storage.videos(username);
+            saved.clear(); for (Video row : current) saved.put(row.getUid(), row);
+            if (enough(current, options, target)) return new Result(collected, true, "目标作品已处理；评论按每个视频本次实际结果保存，不再补采");
+            // 前六条中评论未完成也只能补采这六条，不能继续进入第七条或推荐流。
+            if (six && visited.size() >= target) break;
+            if (options.contains("评论") && device instanceof TikTokDevice.Adb) restartAtNextVideo(username, visited.size());
+            else next();
+        }
+        return new Result(collected, false, "本轮已保存 " + collected.size() + " 条，尚未确认全部完成");
+    }
+
+    private static boolean enough(List<Video> saved, String options, int target) {
+        return target != Integer.MAX_VALUE && saved.stream().filter(v -> TikTokStorageService.complete(v, options))
+                .map(Video::getUid).distinct().count() >= target;
+    }
+
+    private Map<String, Object> metadata(TikTokUi ui) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("platform", "tiktok");
+        map.put("likes_count", numberOrUnknown(ui.byId("dro", "like_count")));
+        map.put("comments_count", numberOrUnknown(ui.byId("cn1", "comment_count")));
+        map.put("collect_count", numberOrUnknown(ui.byId("f15", "collect_count")));
+        map.put("share_count", numberOrUnknown(ui.byId("op1", "share_count")));
+        map.put("descCon", ui.byId("desc", "video_desc", "description"));
+        return map;
+    }
+
+    private static String numberOrUnknown(String value) { return Long.toString(TikTokUi.number(value)); }
+
+    private void record(Map<String, Object> metadata, String id) throws Exception {
+        new TikTokRecorder(device, serial, output).record(metadata, id);
+    }
+
+    private String currentVideoId(String expectedAuthor) throws Exception {
+        String source = device.source();
+        String visible = TikTokUi.videoId(source);
+        if (!visible.isEmpty()) {
+            requireVideoOwner(source, expectedAuthor);
+            return visible;
+        }
+        String previousClipboard = clipboard();
+        try {
+            click(n -> n.getAttribute("content-desc").matches("(?is).*(?:分享视频|Share video).*"), "视频分享入口");
+            click(n -> text(n, "Copy link", "复制链接"), "复制作品链接");
+            String link = "";
+            for (int i = 0; i < 8; i++) {
+                pause(300); link = clipboard();
+                if (!link.isBlank() && !link.equals(previousClipboard)) break;
+            }
+            if (link.isBlank() || link.equals(previousClipboard)) {
+                throw new IllegalStateException("复制链接未确认更新，停止以避免沿用上一条视频 ID");
+            }
+            String canonical = TikTokUi.videoId(link).isEmpty() ? resolveLink(link) : link;
+            String id = TikTokUi.videoId(canonical);
+            if (id.isEmpty()) throw new IllegalStateException("未从 TikTok 作品分享链接确认视频 ID");
+            requireVideoOwner(canonical, expectedAuthor);
+            return id;
+        } finally {
+            // 分享面板某些版本不会自动关闭。
+            if (page().has("Copy link", "复制链接")) back();
+        }
+    }
+
+    static void requireVideoOwner(String link, String username) {
+        Matcher owner = Pattern.compile("/@([A-Za-z0-9_.]+)/(?:(?:video)|(?:photo))/").matcher(link);
+        if (!owner.find() || !TikTokIdentity.username(username).equals(TikTokIdentity.username(owner.group(1)))) {
+            throw new IllegalStateException("作品分享链接的发布者与目标账号不一致，停止以避免串号: " + username);
+        }
+    }
+
+    private String clipboard() {
+        String result = device.shell("am", "broadcast", "-n",
+                "io.appium.settings/.receivers.ClipboardReceiver", "-a", "io.appium.settings.clipboard.get");
+        Matcher data = Pattern.compile("data=\"([^\"]*)\"", Pattern.DOTALL).matcher(result);
+        if (!data.find()) throw new IllegalStateException("无法读取剪贴板，请确认 Appium Settings 已安装");
+        return new String(Base64.getMimeDecoder().decode(data.group(1)), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    static String resolveLink(String text) throws Exception {
+        Matcher url = Pattern.compile("https://[^\\s]+", Pattern.CASE_INSENSITIVE).matcher(text);
+        if (!url.find()) return "";
+        URI uri = URI.create(url.group());
+        for (int i = 0; i < 5; i++) {
+            String host = uri.getHost();
+            if (host == null || !(host.equals("tiktok.com") || host.endsWith(".tiktok.com")) || !"https".equals(uri.getScheme())) {
+                throw new IllegalArgumentException("作品链接不是 TikTok HTTPS 地址");
+            }
+            if (!TikTokUi.videoId(uri.toString()).isEmpty()) return uri.toString();
+            HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false); connection.setConnectTimeout(8000); connection.setReadTimeout(8000);
+            try {
+                int status = connection.getResponseCode();
+                String location = connection.getHeaderField("Location");
+                if (status < 300 || status >= 400 || location == null) return uri.toString();
+                uri = uri.resolve(location);
+            } finally { connection.disconnect(); }
+        }
+        return uri.toString();
+    }
+
+    private void collectComments(Map<String, Object> video, String rawId, TikTokStorageService storage, String username) throws Exception {
+        Path resultFile = TikTokPaths.comments(output,serial,rawId);
+        Map<String, Map<String, Object>> comments = new LinkedHashMap<>();
+        long expected = Long.parseLong(String.valueOf(video.get("comments_count")));
+        boolean complete = expected == 0, fatal = false;
+        int configured = Integer.parseInt(AndroidCollector.setting("TIKTOK_COMMENT_LIMIT", "2000"));
+        int limit = configured <= 0 || configured > 2000 ? 2000 : configured;
+        int minutes = Integer.parseInt(AndroidCollector.setting("TIKTOK_COMMENT_SESSION_MINUTES", "0"));
+        long deadline = minutes <= 0 ? Long.MAX_VALUE : System.nanoTime() + Duration.ofMinutes(minutes).toNanos();
+        boolean profilesEnabled = Boolean.parseBoolean(AndroidCollector.setting("TIKTOK_COMMENT_PROFILE_ENABLED", "true"));
+        String reason = complete ? "zero_comments" : "stalled";
+        Set<String> expanded = new HashSet<>();
+        long lastFlush = 0, lastRowsAt = System.nanoTime();
+        try {
+            if (!complete) {
+                click(TikTokCrawler::commentEntry, "评论入口");
+                awaitCommentsContent();
+                int stalls = 0;
+                String lastViewport = "";
+                while (comments.size() < limit && System.nanoTime() < deadline && stalls < 8) {
+                    TikTokUi ui = page();
+                    if (!commentPanel(ui)) throw new IllegalStateException("已离开评论区");
+                    List<Map<String, Object>> visible = parseComments(ui);
+                    if (visible.isEmpty() && !commentsEnd(ui)) {
+                        if (System.nanoTime()-lastRowsAt > Duration.ofSeconds(60).toNanos()) throw new IllegalStateException("评论内容持续加载中");
+                        pause(500); continue;
+                    }
+                    if (!visible.isEmpty()) lastRowsAt = System.nanoTime();
+                    int before = comments.size();
+                    String viewport = visible.stream().map(TikTokCrawler::commentKey).reduce("", (a,b)->a+"|"+b);
+                    boolean profileUpdated = false;
+                    for (Map<String,Object> row : visible) {
+                        String key = commentKey(row);
+                        if (comments.size() >= limit && !comments.containsKey(key)) continue;
+                        Map<String,Object> captured = comments.computeIfAbsent(key, unused->row);
+                        if (Boolean.TRUE.equals(captured.get("profile_attempted"))) continue;
+                        captured.put("profile_attempted", true);
+                        try { enrichCommenter(captured); }
+                        catch (Exception error) {
+                            if (fatalCommentError(error)) throw error;
+                            captured.put("profile_error", Objects.toString(error.getMessage(),error.getClass().getSimpleName()));
+                        }
+                        profileUpdated = profilesEnabled;
+                        if (System.nanoTime()-lastFlush >= Duration.ofSeconds(30).toNanos()) {
+                            commentMetadata(video,resultFile,comments,false,"in_progress",limit,profilesEnabled);
+                            storage.saveVideo(serial,username,video);
+                            lastFlush = System.nanoTime();
+                        }
+                        if (profileUpdated) break;
+                    }
+                    System.out.printf("[tiktok-comments] video=%s captured=%d limit=%d profiles=%d%n",rawId,comments.size(),limit,comments.size()-missingProfiles(comments));
+                    TikTokProgress.report("视频 "+rawId+"：本次评论 "+comments.size()+"/"+limit+"，评论者资料 "+(comments.size()-missingProfiles(comments)));
+                    if (expected >= 0 && comments.size() >= expected) { complete=true; reason="badge_count"; break; }
+                    if (commentsEnd(ui)) { complete=true; reason="visible_end"; break; }
+                    if (comments.size() >= limit) { complete=limit==2000; reason=complete?"policy_limit_2000":"sample_limit"; break; }
+                    if (profilesSinceMemoryCheck >= 10) {
+                        profilesSinceMemoryCheck=0;
+                        if (commentMemoryExceeded()) {
+                            reason="device_memory_pressure"; video.put("requires_device_reset",true); break;
+                        }
+                    }
+                    if (profileUpdated) { stalls=0; continue; }
+                    stalls=viewport.equals(lastViewport)&&comments.size()==before?stalls+1:0;
+                    lastViewport=viewport;
+                    if (expandReply(page(),expanded)) { pause(350); continue; }
+                    boolean atEnd=ui.nodes().stream().anyMatch(n->id(n,"n6r")&&"false".equals(n.getAttribute("can-scroll-forward")));
+                    if (stalls>=3 && atEnd && !visible.isEmpty()) { complete=true; reason="accessibility_visible_end"; break; }
+                    shell("input","swipe",Integer.toString(width/2),Integer.toString(height*88/100),Integer.toString(width/2),Integer.toString(height*42/100),"750");
+                    pause(500);
+                }
+                if (!complete && System.nanoTime()>=deadline) reason="time_budget";
+            }
+        } catch (Exception error) {
+            fatal=fatalCommentError(error);
+            reason=fatal?"interrupted":"error";
+            video.put("comments_error",Objects.toString(error.getMessage(),error.getClass().getSimpleName()));
+            video.put("requires_device_reset",true);
+            if (fatal) throw error;
+        } finally {
+            if (!fatal) {
+                try { closeComments(); }
+                catch (Exception error) {
+                    if (fatalCommentError(error)) throw error;
+                    video.put("requires_device_reset",true);
+                    video.put("comments_close_error",Objects.toString(error.getMessage(),"close_failed"));
+                }
+            }
+            writeCommentsResult(resultFile,comments,complete,reason,expected);
+            video.put("comment_collection_finished",true);
+            commentMetadata(video,resultFile,comments,complete,reason,limit,profilesEnabled);
+            System.out.printf("[tiktok-comments-finished] video=%s captured=%d complete=%s reason=%s%n",rawId,comments.size(),complete,reason);
+            TikTokProgress.report("视频 "+rawId+"：本次评论采集结束，共 "+comments.size()+" 条，原因="+reason+"；后续不再补采此视频");
+        }
+    }
+
+    private boolean commentMemoryExceeded() {
+        int maximum=Integer.parseInt(AndroidCollector.setting("TIKTOK_COMMENT_MAX_HEAP_MB","300"));
+        if (maximum<=0 || !(device instanceof TikTokDevice.Adb)) return false;
+        for (String line : device.shell("dumpsys","meminfo",DeviceProfiles.appPackage(serial)).split("\\R")) {
+            if (!line.trim().startsWith("Dalvik Heap")) continue;
+            String[] values=line.trim().split("\\s+");
+            if (values.length>=9) {
+                long allocated=Long.parseLong(values[7]);
+                if (allocated>=maximum*1024L) {
+                    System.out.printf("[tiktok-memory] allocatedKB=%d limitMB=%d ending this comment pass; next video only%n",allocated,maximum);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean fatalCommentError(Exception error) {
+        if (Thread.currentThread().isInterrupted() || error instanceof InterruptedException) return true;
+        String message=Objects.toString(error.getMessage(),"");
+        return message.contains("人工验证") || message.contains("登录") || message.contains("限制当前操作") || message.contains("采集已取消");
+    }
+
+    private static void commentMetadata(Map<String, Object> video, Path resultFile, Map<String, Map<String, Object>> comments,
+                                        boolean complete, String reason, int limit, boolean profilesEnabled) {
+        video.put("comments", new ArrayList<>(comments.values()));
+        video.put("comments_requested", true); video.put("comments_complete", complete);
+        video.put("comments_end_reason", reason); video.put("comment_limit", limit);
+        video.put("comment_profiles_enabled", profilesEnabled);
+        video.put("comment_profiles_complete", !profilesEnabled || missingProfiles(comments) == 0);
+        video.put("comment_profiles_collected", comments.values().stream().filter(c -> c.get("user_uid") != null && !c.get("user_uid").toString().isBlank()).count());
+        video.put("json_path", Boolean.TRUE.equals(video.get("comment_collection_finished")) ? DouyinPathUtils.webPath(resultFile.toString()) : "");
+    }
+
+    private static long missingProfiles(Map<String, Map<String, Object>> comments) {
+        return comments.values().stream().filter(row -> row.get("user_uid") == null || row.get("user_uid").toString().isBlank()).count();
+    }
+
+    private boolean expandReply(TikTokUi ui, Set<String> expanded) throws Exception {
+        String context = "";
+        for (Element node : ui.nodes()) {
+            if (id(node, "d0g", "comment_text", "comment_content")) context = TikTokUi.label(node);
+            String label = TikTokUi.label(node);
+            if (!label.matches("(?i)^View\\s+\\d+\\s+(?:more\\s+)?repl(?:y|ies)$")
+                    && !label.matches("(?:查看|展开).{0,12}\\d+.{0,6}回复")) continue;
+            String key = context + "|" + label;
+            if (expanded.add(key)) { tap(node); return true; }
+        }
+        return false;
+    }
+
+    private void enrichCommenter(Map<String, Object> row) throws Exception {
+        if (!Boolean.parseBoolean(AndroidCollector.setting("TIKTOK_COMMENT_PROFILE_ENABLED", "true"))) return;
+        String nickname = row.get("nickname").toString();
+        Map<String, Object> cached = commenterProfiles.get(nickname);
+        if (cached != null) { row.putAll(cached); return; }
+        TikTokUi ui = page();
+        Optional<Element> body = ui.nodes().stream().filter(n -> id(n, "d0g", "comment_text", "comment_content")
+                && TikTokUi.label(n).equals(row.get("text"))).filter(n -> {
+                    if (!(n.getParentNode() instanceof Element p)) return false;
+                    var children = p.getElementsByTagName("*");
+                    for (int i = 0; i < children.getLength(); i++) if (nickname.equals(TikTokUi.label((Element) children.item(i)))) return true;
+                    return false;
+                }).findFirst();
+        if (body.isEmpty() || !(body.get().getParentNode() instanceof Element container)) return;
+        Element author = null;
+        var children = container.getElementsByTagName("*");
+        for (int i = 0; i < children.getLength(); i++) {
+            Element n = (Element) children.item(i);
+            if (id(n, "title", "user_name", "nickname", "comment_user_name") && nickname.equals(TikTokUi.label(n))) { author = n; break; }
+        }
+        if (author == null) return;
+        tap(author); pause(500);
+        try {
+            TikTokUi profileUi = await(p -> !p.username().isBlank() && p.count("Followers", "粉丝") >= 0, "评论者主页", 30000);
+            Map<String, Object> profile = profileUi.profile(profileUi.username());
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("user_uid", TikTokIdentity.accountKey(profile.get("id").toString()));
+            fields.put("nickname", nickname);
+            for (String field : List.of("signature", "fans_count", "follow_count", "likes_count", "works_count")) fields.put(field, profile.get(field));
+            fields.put("zhuye", screenshot(TikTokPaths.profile(output,"zhuye",UUID.randomUUID().toString())));
+            String avatar = avatar(profileUi, device.screenshot(), "avatar_" + profile.get("id"));
+            if (!avatar.isBlank()) fields.put("touxiang", avatar);
+            fields.put("profile_text", JSON.toJSONString(profile));
+            fields.put("profile_visited", true);
+            fields.put("platform", "tiktok");
+            row.putAll(fields); commenterProfiles.put(nickname, fields);
+            profilesSinceMemoryCheck++;
+        } catch (Exception failure) {
+            Path diagnostics = TikTokPaths.area(output,"videosDir").resolve("failures"); Files.createDirectories(diagnostics);
+            String stamp = Long.toString(System.currentTimeMillis());
+            try {
+                Files.writeString(diagnostics.resolve(stamp + "_commenter.xml"), device.source());
+                Files.write(diagnostics.resolve(stamp + "_commenter.png"), device.screenshot());
+                Files.writeString(diagnostics.resolve(stamp + "_comment.json"), JSON.toJSONString(row, true));
+            } catch (Exception evidence) { failure.addSuppressed(evidence); }
+            throw failure;
+        } finally {
+            returnToComments();
+        }
+    }
+
+    private void returnToComments() throws Exception {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            TikTokUi ui = page();
+            if (commentPanel(ui)) return;
+            if (ui.nodes().stream().anyMatch(TikTokCrawler::commentEntry)) {
+                click(TikTokCrawler::commentEntry, "返回作品后重新打开评论");
+                await(TikTokCrawler::commentPanel, "返回评论区", 30000); return;
+            }
+            back();
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            do {
+                ui = page();
+                if (commentPanel(ui)) return;
+                if (ui.nodes().stream().anyMatch(TikTokCrawler::commentEntry)) break;
+                pause(500);
+            } while (System.nanoTime() < deadline);
+        }
+        throw new IllegalStateException("评论者主页返回后未恢复原评论区，本次未完整");
+    }
+
+    private static boolean commentEntry(Element n) {
+        return id(n, "cqm") || n.getAttribute("content-desc").matches("(?is).*(?:添加评论|Read or add comments).*");
+    }
+
+    private static boolean commentsEnd(TikTokUi ui) {
+        return ui.has("No more comments", "没有更多评论", "暂时没有更多了", "No comments yet", "Be the first to comment", "暂无评论", "还没有评论");
+    }
+
+    private void awaitCommentsContent() throws Exception {
+        await(p -> !parseComments(p).isEmpty() || commentsEnd(p), "评论内容加载", 60000);
+    }
+
+    private void closeComments() throws Exception {
+        TikTokUi ui = page();
+        if (!commentPanel(ui)) return;
+        Optional<Element> close = ui.nodes().stream().filter(n -> id(n, "aur") && "true".equals(n.getAttribute("clickable")))
+                .filter(n -> bounds(n)[0] > width * 9 / 10).findFirst();
+        if (close.isPresent()) { tap(close.get()); pause(400); }
+        else back();
+        await(p -> !commentPanel(p), "关闭评论面板", 15000);
+    }
+
+    private static boolean commentPanel(TikTokUi ui) {
+        return ui.nodes().stream().anyMatch(n -> id(n, "n6r") || text(n, "Reply", "回复", "Comments", "评论"))
+                || !parseComments(ui).isEmpty()
+                || ui.has("No comments yet", "Be the first to comment", "暂无评论", "还没有评论", "No more comments", "没有更多评论", "暂时没有更多了");
+    }
+
+    private void openFirstVideo() throws Exception {
+        String override=AndroidCollector.setting("TIKTOK_FIRST_VIDEO_ID","");
+        Predicate<Element> cover=n->!override.isBlank()?id(n,override):
+                id(n,"cover","video_cover","post_cover") || isGridCover(n)
+                || n.getAttribute("content-desc").matches("(?is).*(?:video|视频|播放).*\\d+.*") && bounds(n)[1]>height/4;
+        TikTokUi ui=await(p->p.nodes().stream().anyMatch(cover),"主页第一条作品");
+        Element first=ui.nodes().stream().filter(cover)
+                .sorted(Comparator.comparingInt((Element n)->bounds(n)[1]).thenComparingInt(n->bounds(n)[0])).findFirst().orElseThrow();
+        tap(first); pause(400);
+    }
+
+    private void restartAtNextVideo(String username,int processed) throws Exception {
+        System.out.printf("[tiktok-memory] recycling between videos; processed=%d; no completed comment pass will reopen%n",processed);
+        device.resetUi();
+        shell("am","force-stop",DeviceProfiles.appPackage(serial));
+        device.activate(DeviceProfiles.appPackage(serial)); pause(30000);
+        account(username); openFirstVideo();
+        for(int i=0;i<processed;i++) {
+            await(p->!p.byId("cn1","comment_count").isBlank(),"下一作品加载",30000);
+            next();
+        }
+        profilesSinceMemoryCheck=0;
+    }
+
+    public static List<Map<String, Object>> parseComments(TikTokUi ui) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        String bodyId = AndroidCollector.setting("TIKTOK_COMMENT_TEXT_ID", "comment_text");
+        for (Element node : ui.nodes()) {
+            if (!id(node, bodyId, "comment_content", "d0g") || TikTokUi.label(node).isBlank()) continue;
+            org.w3c.dom.Node container = node.getParentNode();
+            if (!(container instanceof Element parent)) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("text", TikTokUi.label(node)); row.put("nickname", ""); row.put("time", ""); row.put("replyTo", "");
+            var children = parent.getElementsByTagName("*");
+            for (int i = 0; i < children.getLength(); i++) {
+                Element child = (Element) children.item(i);
+                if (id(child, "user_name", "nickname", "comment_user_name", "title")) row.put("nickname", TikTokUi.label(child));
+                if (id(child, "time", "comment_time", "cqa")) row.put("time", TikTokUi.label(child));
+                if (id(child, "reply_to")) row.put("replyTo", TikTokUi.label(child));
+            }
+            // The last visible row can be clipped above its time label. Read it on the next
+            // viewport instead of creating one identity with no time and a second with time.
+            if (!row.get("nickname").toString().isBlank()
+                    && !(id(node, "d0g") && row.get("time").toString().isBlank())) rows.add(row);
+        }
+        if (!rows.isEmpty()) return rows;
+        // TikTok 正式版资源 ID 会混淆；以每条评论的“回复”入口与时间文本识别最小行容器。
+        Set<String> seen = new HashSet<>();
+        for (Element anchor : ui.nodes()) {
+            if (!text(anchor, "Reply", "回复")) continue;
+            org.w3c.dom.Node ancestor = anchor.getParentNode();
+            for (int depth = 0; depth < 4 && ancestor instanceof Element container; depth++, ancestor = ancestor.getParentNode()) {
+                var descendants = container.getElementsByTagName("*");
+                List<String> labels = new ArrayList<>();
+                String time = "";
+                for (int i = 0; i < descendants.getLength(); i++) {
+                    Element element = (Element) descendants.item(i);
+                    if (!Set.of("android.widget.TextView", "android.widget.Button").contains(element.getAttribute("class"))) continue;
+                    String label = TikTokUi.label(element);
+                    if (label.isBlank() || label.equalsIgnoreCase("Reply") || label.equals("回复")) continue;
+                    if (label.matches("(?i)^(?:\\d+\\s*(?:s|m|h|d|w|y|秒|分钟|小时|天|周|月|年)(?:前|\\s+ago)?|\\d{1,4}[-/]\\d{1,2}(?:[-/]\\d{1,2})?|刚刚|Yesterday|昨天)$")) time = label;
+                    else if (!label.matches("[0-9.,]+[KMB万亿]?")) labels.add(label);
+                }
+                if (labels.size() < 2 || labels.size() > 5 || time.isBlank()) continue;
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("nickname", labels.get(0)); row.put("text", labels.get(1)); row.put("time", time); row.put("replyTo", "");
+                if (seen.add(commentKey(row))) rows.add(row);
+                break;
+            }
+        }
+        return rows;
+    }
+
+    private boolean isGridCover(Element node) {
+        if (!node.getAttribute("class").equals("android.widget.ImageView")) return false;
+        int[] b = bounds(node);
+        int w = b[2] - b[0], h = b[3] - b[1];
+        if (w < width / 5 || w > width / 2 || h < w || h > w * 2 || b[1] < height / 4) return false;
+        for (org.w3c.dom.Node parent = node.getParentNode(); parent instanceof Element element; parent = parent.getParentNode()) {
+            String type = element.getAttribute("class");
+            if (type.contains("RecyclerView") || type.contains("GridView")) return true;
+        }
+        return false;
+    }
+
+    private static String commentKey(Map<String, Object> row) {
+        return JSON.toJSONString(List.of(row.getOrDefault("nickname", ""), row.getOrDefault("text", ""),
+                row.getOrDefault("time", ""), row.getOrDefault("replyTo", "")));
+    }
+
+    private static void writeCommentsResult(Path path, Map<String, Map<String, Object>> rows,boolean complete,String reason,long expected) throws Exception {
+        Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
+        Files.writeString(temporary, JSON.toJSONString(Map.of("comments", new ArrayList<>(rows.values()), "complete", complete,
+                "collection_finished",true,"end_reason",reason,"totalComments",expected,"json_path",path.toString())));
+        Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private String screenshot(Path file) throws Exception {
+        Files.write(file, device.screenshot());
+        return DouyinPathUtils.webPath(file.toString());
+    }
+
+    private String avatar(TikTokUi ui, byte[] screenshot, String stem) throws Exception {
+        Optional<Element> candidate = ui.nodes().stream().filter(n -> "android.widget.ImageView".equals(n.getAttribute("class")))
+                .filter(n -> {
+                    int[] b = bounds(n); int w = b[2] - b[0], h = b[3] - b[1];
+                    return w >= width / 12 && w <= width / 2 && Math.abs(w-h) <= w/5
+                            && b[1] > height/25 && b[1] < height/3 && Math.abs((b[0]+b[2])/2-width/2) < width/4;
+                }).max(Comparator.comparingInt(n -> bounds(n)[2]-bounds(n)[0]));
+        if (candidate.isEmpty()) return "";
+        java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(screenshot));
+        if (image == null) return "";
+        int[] b = bounds(candidate.get());
+        if (b[0] < 0 || b[1] < 0 || b[2] > image.getWidth() || b[3] > image.getHeight()) return "";
+        Path file = TikTokPaths.profile(output,"touxiang",UUID.randomUUID().toString());
+        javax.imageio.ImageIO.write(image.getSubimage(b[0],b[1],b[2]-b[0],b[3]-b[1]), "png", file.toFile());
+        return DouyinPathUtils.webPath(file.toString());
+    }
+
+    private TikTokUi page() {
+        checkCancelled();
+        String source = device.source();
+        if (Boolean.parseBoolean(AndroidCollector.setting("TIKTOK_TRACE_UI", "false"))) {
+            try {
+                Path traces = TikTokPaths.area(output,"videosDir").resolve("trace");
+                Files.createDirectories(traces);
+                Files.writeString(traces.resolve(String.format("%05d.xml", ++traceSequence)), source);
+            } catch (java.io.IOException e) { throw new IllegalStateException("TikTok 跟踪页面保存失败", e); }
+        }
+        TikTokUi ui = new TikTokUi(source);
+        if (ui.requiresVerification()) {
+            throw new IllegalStateException("TikTok 要求人工验证，请在模拟器中完成验证后继续采集");
+        }
+        if (ui.nodes().stream().map(TikTokUi::label).anyMatch(label -> label.contains("账号已退出登录")
+                || label.contains("登录已过期") || label.toLowerCase(Locale.ROOT).contains("you have been logged out"))) {
+            throw new IllegalStateException("TikTok 登录状态已失效，请在蓝叠中重新登录后继续采集");
+        }
+        if (ui.has("登录以继续使用搜索功能", "请登录后重试", "Log in to continue searching", "Log in to search")) {
+            throw new IllegalStateException("TikTok 要求登录后才能搜索，请在蓝叠中手动完成登录");
+        }
+        if (ui.has("Too many attempts. Try again later.", "操作太频繁", "操作频繁，请稍后再试")) {
+            throw new IllegalStateException("TikTok 限制当前操作，已中止本轮采集");
+        }
+        return ui;
+    }
+    private TikTokUi await(Predicate<TikTokUi> ready, String description) throws Exception {
+        return await(ready, description, 15000);
+    }
+    private TikTokUi await(Predicate<TikTokUi> ready, String description, long milliseconds) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofMillis(milliseconds).toNanos();
+        do { TikTokUi ui = page(); if (ready.test(ui)) return ui; pause(500); } while (System.nanoTime() < deadline);
+        throw new IllegalStateException("等待 TikTok " + description + "超时");
+    }
+    private void click(Predicate<Element> predicate, String description) throws Exception { click(predicate, description, ""); }
+    private void click(Predicate<Element> predicate, String description, String overrideId) throws Exception {
+        TikTokUi ui = await(p -> p.nodes().stream().anyMatch(n -> !overrideId.isBlank() ? id(n, overrideId) : predicate.test(n)), description);
+        Element node = ui.nodes().stream().filter(n -> !overrideId.isBlank() ? id(n, overrideId) : predicate.test(n)).findFirst().orElseThrow();
+        tap(node); pause(400);
+    }
+    private boolean clickOptional(Predicate<Element> predicate) throws Exception {
+        Optional<Element> found = page().nodes().stream().filter(predicate).findFirst();
+        if (found.isEmpty()) return false;
+        tap(found.get()); return true;
+    }
+    private void tap(Element node) {
+        int[] b = bounds(node);
+        shell("input", "tap", Integer.toString((b[0] + b[2]) / 2), Integer.toString((b[1] + b[3]) / 2));
+    }
+    private static int[] bounds(Element node) {
+        Matcher match = Pattern.compile("\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]").matcher(node.getAttribute("bounds"));
+        if (!match.matches()) return new int[]{0, 0, 0, 0};
+        return new int[]{Integer.parseInt(match.group(1)), Integer.parseInt(match.group(2)), Integer.parseInt(match.group(3)), Integer.parseInt(match.group(4))};
+    }
+    private static boolean id(Element node, String... ids) {
+        for (String id : ids) if (!id.isBlank() && node.getAttribute("resource-id").endsWith(":id/" + id)) return true;
+        return false;
+    }
+    private static boolean text(Element node, String... values) {
+        for (String value : values) if (TikTokUi.label(node).equalsIgnoreCase(value)) return true;
+        return false;
+    }
+    private void next() throws Exception {
+        shell("input", "swipe", Integer.toString(width / 2), Integer.toString(height * 8 / 10),
+                Integer.toString(width / 2), Integer.toString(height / 4), "650"); pause(700);
+    }
+    private void back() throws Exception { shell("input", "keyevent", "4"); pause(400); }
+    private void shell(String... arguments) { checkCancelled(); device.shell(arguments); }
+    private static void pause(long milliseconds) throws InterruptedException { Thread.sleep(milliseconds); }
+    private static void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("TikTok 采集已取消");
+    }
+    @Override public void close() { device.close(); }
+}

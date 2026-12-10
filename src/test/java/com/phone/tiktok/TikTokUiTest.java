@@ -1,0 +1,96 @@
+package com.phone.adb;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TikTokUiTest {
+    @Test void readsSingleFollowerProfileInsteadOfTreatingItAsLoadingFailure() {
+        var ui=new TikTokUi("<hierarchy><n text='@user9081209615850'/><n text='7'/><n text='Following'/>"
+                + "<n text='1'/><n text='Follower'/><n text='0'/><n text='Likes'/><n text='No videos yet'/></hierarchy>");
+        var profile=ui.profile("user9081209615850");
+        assertEquals("1",profile.get("fans_count")); assertEquals("7",profile.get("follow_count"));
+        assertEquals("0",profile.get("likes_count")); assertEquals("0",profile.get("works_count"));
+        assertEquals(1,new TikTokUi("<hierarchy><n text='Follower 1'/></hierarchy>").count("Followers"));
+        assertEquals(1,new TikTokUi("<hierarchy><n text='1 Like'/></hierarchy>").count("Likes"));
+    }
+    @Test void handlesBidiIsolationAroundUsernamesWithoutChangingCommentEmoji() {
+        var ui = new TikTokUi("<hierarchy><n text='\u200e\u2068@same.user\u2069'/><n text='粉丝 12'/><n text='关注 3'/></hierarchy>");
+        assertEquals("same.user", ui.profile("same.user").get("id"));
+        assertEquals("\u200e\u2068@same.user\u2069", TikTokUi.label(ui.nodes().get(1)));
+    }
+
+    @Test void readsCurrentProfileNicknameAndUnlabelledBioButton() {
+        var ui = new TikTokUi("<hierarchy><n class='android.widget.Button' resource-id='com.zhiliaoapp.musically:id/kdt' text='三上悠亜'/>"
+                + "<n text='@yua_mikami'/><n text='关注 72'/><n text='粉丝 5M'/><n text='78.8M'/>"
+                + "<n text='Likes' bounds='[610,372][748,396]'/><n class='android.widget.Button' text='真实简介' bounds='[416,492][663,519]'/>"
+                + "<n content-desc='Videos' bounds='[0,600][540,660]'/></hierarchy>");
+        var profile = ui.profile("yua_mikami");
+        assertEquals("三上悠亜", profile.get("nickname")); assertEquals("真实简介", profile.get("signature"));
+        assertEquals("-1", profile.get("works_count"));
+    }
+    @Test void repairsLegacyUiAutomatorEmojiWithoutDecodingMarkupEntities() {
+        var ui = new TikTokUi("<hierarchy><n text='&#55358;&#56621; &amp; &#60;tag&#62;'/></hierarchy>");
+        assertEquals("🤭 & <tag>", TikTokUi.label(ui.nodes().get(1)));
+        assertDoesNotThrow(() -> new TikTokUi("<hierarchy><n text='&#55358; &#0;'/></hierarchy>"));
+    }
+    @Test void readsEnglishProfileAndChecksExactIdentity() {
+        var ui = new TikTokUi("<hierarchy><n text='@same.user'/><n><n text='120'/><n text='Following'/></n>"
+                + "<n><n text='2.4K'/><n text='Followers'/></n><n><n text='10M'/><n text='Likes'/></n>"
+                + "<n text='Posts 2'/><n resource-id='com.zhiliaoapp.musically:id/bio' text='Public bio'/></hierarchy>");
+        var info = ui.profile("@same.user");
+        assertEquals("2400", info.get("fans_count")); assertEquals("120", info.get("follow_count"));
+        assertEquals("2", info.get("works_count")); assertEquals("Public bio", info.get("signature"));
+        assertThrows(IllegalStateException.class, () -> ui.profile("same.user2"));
+    }
+
+    @Test void missingPostCountRemainsUnknownRatherThanZero() {
+        var ui = new TikTokUi("<hierarchy><n text='@some.user'/><n text='粉丝 12'/><n text='关注 3'/></hierarchy>");
+        assertEquals("-1", ui.profile("some.user").get("works_count"));
+    }
+
+    @Test void handlesChineseAndEnglishCountsAndStableVideoLinks() {
+        assertEquals(24000, TikTokUi.number("2.4 万")); assertEquals(12345, TikTokUi.number("12,345"));
+        assertEquals(1200000, TikTokUi.number("1.2M")); assertEquals(-1, TikTokUi.number("评论"));
+        assertEquals("1234567890123456789", TikTokUi.videoId("https://www.tiktok.com/@u/video/1234567890123456789?x=1"));
+        assertEquals("", TikTokUi.videoId("https://vm.tiktok.com/short/"));
+    }
+
+    @Test void refusesXmlEntities() {
+        assertThrows(IllegalStateException.class, () -> new TikTokUi("<!DOCTYPE x [<!ENTITY e SYSTEM 'file:///secret'>]><x>&e;</x>"));
+    }
+
+    @Test void flatProfileCountersUseNearestValueAndNonBreakingSpaces() {
+        var ui = new TikTokUi("<hierarchy><n text='@same.user'/><n text='3'/><n text='Following'/>"
+                + "<n text='2.4 万'/><n text='Followers'/><n text='9'/><n text='Likes'/></hierarchy>");
+        assertEquals("24000", ui.profile("same.user").get("fans_count"));
+        assertEquals("3", ui.profile("same.user").get("follow_count"));
+        assertEquals("9", ui.profile("same.user").get("likes_count"));
+    }
+
+    @Test void refusesVideosFromARecommendedDifferentPublisher() {
+        assertDoesNotThrow(() -> TikTokCrawler.requireVideoOwner("https://www.tiktok.com/@same.user/video/1234567890123456789", "same.user"));
+        assertThrows(IllegalStateException.class, () -> TikTokCrawler.requireVideoOwner("https://www.tiktok.com/@another/video/1234567890123456789", "same.user"));
+    }
+
+    @Test void extractsCommentsWithoutMistakingReplyButtonsForBodies() {
+        var ui = new TikTokUi("<hierarchy><row><n resource-id='com.zhiliaoapp.musically:id/user_name' text='用户甲'/>"
+                + "<n resource-id='com.zhiliaoapp.musically:id/comment_text' text='真实评论'/><n text='回复'/></row></hierarchy>");
+        var rows = TikTokCrawler.parseComments(ui);
+        assertEquals(1, rows.size()); assertEquals("真实评论", rows.get(0).get("text"));
+        assertEquals("用户甲", rows.get(0).get("nickname"));
+    }
+
+    @Test void readsCurrentObfuscatedCommentRowsWithButtonAuthors() {
+        var ui = new TikTokUi("<hierarchy><row><n class='android.widget.Button' resource-id='com.zhiliaoapp.musically:id/title' text='User'/>"
+                + "<n class='android.widget.TextView' resource-id='com.zhiliaoapp.musically:id/d0g' text='Actual comment'/>"
+                + "<nested><n resource-id='com.zhiliaoapp.musically:id/cqa' text='2d ago'/><n text='Reply'/></nested></row></hierarchy>");
+        var rows = TikTokCrawler.parseComments(ui);
+        assertEquals(1, rows.size()); assertEquals("User", rows.get(0).get("nickname"));
+        assertEquals("Actual comment", rows.get(0).get("text")); assertEquals("2d ago", rows.get(0).get("time"));
+    }
+    @Test void defersBottomRowUntilItsTimeLabelIsVisible() {
+        var ui = new TikTokUi("<hierarchy><row><n resource-id='com.zhiliaoapp.musically:id/title' text='User'/>"
+                + "<n resource-id='com.zhiliaoapp.musically:id/d0g' text='Clipped row'/></row></hierarchy>");
+        assertTrue(TikTokCrawler.parseComments(ui).isEmpty());
+    }
+}
