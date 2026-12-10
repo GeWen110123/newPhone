@@ -1,0 +1,334 @@
+package com.phone.adb;
+
+import com.phone.common.config.RuoYiConfig;
+import com.phone.module.domain.Video;
+import com.phone.module.service.TikTokStorageService;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.nio.file.*;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class TikTokCrawlerTest {
+    @TempDir Path directory;
+    Object previousProfile;
+    Map<String, String> previousSettings = new HashMap<>();
+    @BeforeEach void output() {
+        for (String key : List.of("TIKTOK_BATCH_MAX_VIDEOS", "TIKTOK_COMMENT_LIMIT", "TIKTOK_TRACE_UI", "TIKTOK_COMMENT_PROFILE_ENABLED")) {
+            previousSettings.put(key, System.getProperty(key));
+        }
+        System.setProperty("TIKTOK_BATCH_MAX_VIDEOS", "10");
+        System.setProperty("TIKTOK_COMMENT_LIMIT", "3000");
+        System.setProperty("TIKTOK_TRACE_UI", "false");
+        System.setProperty("TIKTOK_COMMENT_PROFILE_ENABLED", "false");
+        previousProfile = ReflectionTestUtils.getField(RuoYiConfig.class, "profile");
+        ReflectionTestUtils.setField(RuoYiConfig.class, "profile", directory.toString());
+    }
+    @AfterEach void restoreOutput() {
+        ReflectionTestUtils.setField(RuoYiConfig.class, "profile", previousProfile);
+        previousSettings.forEach((key, value) -> {
+            if (value == null) System.clearProperty(key); else System.setProperty(key, value);
+        });
+    }
+
+    @Test void accountSearchVerifiesInputAndExactProfileBeforeSavingScreenshot() throws Exception {
+        var device = new FixtureDevice();
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            Map<String, Object> account = crawler.account("@same.user");
+            assertEquals("same.user", account.get("id")); assertEquals("12", account.get("fans_count"));
+            assertTrue(account.get("zhuye").toString().startsWith("/profile/"));
+            assertTrue(account.get("zhuye").toString().startsWith("/profile/zhuye/"));
+            assertTrue(device.commands.stream().anyMatch(args -> args.equals(List.of("input", "text", "same.user"))));
+            assertFalse(device.commands.stream().anyMatch(args -> args.contains("force-stop")));
+        }
+        assertTrue(device.closed);
+    }
+
+    @Test void loginScreenFailsExplicitlyAndDoesNotWriteEmptyProfile() throws Exception {
+        var device = new FixtureDevice(); device.loginRequired = true;
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            var error = assertThrows(IllegalStateException.class, () -> crawler.account("same.user"));
+            assertTrue(error.getMessage().contains("登录"));
+        }
+        try (var files = Files.walk(directory)) {
+            assertEquals(0, files.filter(p -> p.toString().endsWith(".png") || p.toString().endsWith(".json")).count());
+        }
+    }
+
+    @Test void zeroCommentVideoIgnoresOldCheckpointAndWritesOnlyFinalResult() throws Exception {
+        var device = new FixtureDevice(); device.stage = "profile";
+        TikTokStorageService storage = mock(TikTokStorageService.class);
+        Video saved = new Video(); saved.setUid("tiktok:1234567890123456789"); saved.setJsonString("{\"comments_complete\":true}");
+        when(storage.videos("same.user")).thenReturn(List.of(), List.of(saved));
+        Files.writeString(directory.resolve("1234567890123456789_comments.json"),
+                "{\"comments\":[{\"nickname\":\"old run\",\"text\":\"must not resume\"}],\"complete\":false}");
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            var result = crawler.videos("same.user", "评论,前六条", Map.of("works_count", "1"), storage);
+            assertTrue(result.complete()); assertEquals(1, result.videos().size());
+            assertEquals(List.of(), result.videos().get(0).get("comments"), "Do not load an earlier run's checkpoint");
+            verify(storage).saveVideo(eq(DeviceProfiles.tiktokSerial()), eq("same.user"), argThat(map ->
+                    "1234567890123456789".equals(map.get("raw_id")) && Boolean.TRUE.equals(map.get("comments_complete"))));
+            Path resultFile=TikTokPaths.comments(directory,DeviceProfiles.tiktokSerial(),"1234567890123456789");
+            assertTrue(Files.isRegularFile(resultFile));
+            assertTrue(com.alibaba.fastjson.JSON.parseObject(Files.readString(resultFile)).getBooleanValue("collection_finished"));
+            assertTrue(Files.readString(directory.resolve("1234567890123456789_comments.json")).contains("must not resume"));
+        }
+    }
+
+    @Test void expiredLoginStopsBeforeAnyNavigationOrDataWrite() throws Exception {
+        var device = new FixtureDevice(); device.loginRequired = true;
+        device.loginMessage = "你的账号已退出登录，请尝试重新登录。";
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            var error = assertThrows(IllegalStateException.class, () -> crawler.account("same.user"));
+            assertTrue(error.getMessage().contains("登录状态已失效"));
+            assertTrue(device.commands.isEmpty());
+        }
+    }
+
+    @Test void verificationStopsBeforeAnyNavigationOrDataWrite() throws Exception {
+        var device = new FixtureDevice(); device.loginRequired = true;
+        device.loginMessage = "Verify to continue:";
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            var error = assertThrows(IllegalStateException.class, () -> crawler.account("same.user"));
+            assertTrue(error.getMessage().contains("人工验证"));
+            assertTrue(device.commands.isEmpty());
+        }
+    }
+
+    @Test void reusesExistingSearchFieldWithoutBackingIntoAnotherScreen() throws Exception {
+        var device = new FixtureDevice(); device.stage = "search"; device.query = "other.user";
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            assertEquals("same.user", crawler.account("same.user").get("id"));
+            assertFalse(device.commands.contains(List.of("input", "keyevent", "4")));
+        }
+    }
+
+    @Test void relocatesUsersTabAfterSearchCategoriesReorder() throws Exception {
+        var device = new FixtureDevice() {
+            @Override public String source() {
+                if (stage.equals("results")) return "<hierarchy><n text='Users' bounds='[400,114][520,174]'/></hierarchy>";
+                if (stage.equals("photos")) return "<hierarchy><n text='Users' bounds='[134,114][254,174]'/></hierarchy>";
+                return super.source();
+            }
+            @Override public String shell(String... args) {
+                String result = super.shell(args);
+                if (List.of(args).equals(List.of("input", "keyevent", "66"))) stage = "results";
+                if (List.of(args).equals(List.of("input", "tap", "460", "144"))) stage = "photos";
+                if (List.of(args).equals(List.of("input", "tap", "194", "144"))) stage = "profile";
+                return result;
+            }
+        };
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            assertEquals("same.user", crawler.account("same.user").get("id"));
+            assertTrue(device.commands.contains(List.of("input", "tap", "194", "144")));
+        }
+    }
+
+    @Test void ignoresLauncherSearchAndVideoCommentInputsWhenFindingSearch() throws Exception {
+        var device = new FixtureDevice() {
+            int observations;
+            @Override public String source() {
+                observations++;
+                if (observations == 1) return "<hierarchy><n package='com.uncube.launcher3' class='android.widget.EditText' "
+                        + "text='Search for games and apps' bounds='[80,40][700,120]'/></hierarchy>";
+                if (stage.equals("home")) return "<hierarchy><n class='android.widget.EditText' text='Add comment...' bounds='[36,1500][855,1580]'/>"
+                        + "<n content-desc='Search' bounds='[800,40][900,120]'/></hierarchy>";
+                return super.source();
+            }
+        };
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            assertEquals("same.user", crawler.account("same.user").get("id"));
+            assertTrue(device.commands.contains(List.of("input", "tap", "850", "80")));
+            assertFalse(device.commands.contains(List.of("input", "tap", "445", "1540")));
+        }
+    }
+
+    @Test void cumulativeSixVideoLimitDoesNotOpenDeviceOrAddSeventhVideo() throws Exception {
+        var device = new FixtureDevice(); device.stage = "profile";
+        List<Video> existing = new ArrayList<>();
+        for (int i = 0; i < 6; i++) { Video video = new Video(); video.setUid("tiktok:123456789012345678" + i); video.setJsonString("{\"comments_complete\":true}"); existing.add(video); }
+        TikTokStorageService storage = mock(TikTokStorageService.class);
+        when(storage.videos("same.user")).thenReturn(existing);
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            var result = crawler.videos("same.user", "评论,前六条", Map.of("works_count", "100"), storage);
+            assertTrue(result.complete()); assertTrue(result.videos().isEmpty());
+            verify(storage, never()).saveVideo(anyString(), anyString(), anyMap());
+            assertTrue(device.commands.isEmpty());
+        }
+    }
+
+    @Test void sixPartiallyCollectedVideosStopBeforeOpeningSeventhVideo() throws Exception {
+        String previousLimit = System.getProperty("TIKTOK_COMMENT_LIMIT");
+        System.setProperty("TIKTOK_COMMENT_LIMIT", "1");
+        var device = new FixtureDevice(); device.stage = "profile"; device.partialComments = true;
+        TikTokStorageService storage = mock(TikTokStorageService.class);
+        List<Video> saved = new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call -> List.copyOf(saved));
+        doAnswer(call -> {
+            Map<String, Object> captured = call.getArgument(2);
+            Video row = new Video(); row.setUid(captured.get("uid").toString());
+            row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(captured));
+            saved.removeIf(old -> old.getUid().equals(row.getUid())); saved.add(row); return null;
+        }).when(storage).saveVideo(anyString(), anyString(), anyMap());
+        try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
+            var result = crawler.videos("same.user", "评论,前六条", Map.of("works_count", "-1"), storage);
+            assertEquals(6, result.videos().size()); assertEquals(6, saved.size());
+            assertTrue(result.complete(), "Six finished passes are done even when individual comment lists are partial"); assertEquals(5, device.videoIndex);
+            try(var files=Files.list(directory.resolve("videosDir"))) {
+                var results=files.filter(p->p.toString().endsWith(".json")).toList();
+                assertEquals(6,results.size());
+                for(Path file:results) assertTrue(com.alibaba.fastjson.JSON.parseObject(Files.readString(file)).getBooleanValue("collection_finished"), "Files are final one-pass results, never continuation checkpoints");
+            }
+        } finally {
+            if (previousLimit == null) System.clearProperty("TIKTOK_COMMENT_LIMIT");
+            else System.setProperty("TIKTOK_COMMENT_LIMIT", previousLimit);
+        }
+    }
+
+    @Test void aFinishedPartialCommentPassIsNeverOpenedAgain() throws Exception {
+        var device=new FixtureDevice(); device.stage="profile";
+        var storage=mock(TikTokStorageService.class);
+        List<Video> rows=new ArrayList<>();
+        for(int i=0;i<6;i++) {
+            Video row=new Video(); row.setUid("tiktok:123456789012345678"+i);
+            row.setJsonString("{\"comments_complete\":false,\"comment_collection_finished\":true}"); rows.add(row);
+        }
+        when(storage.videos("same.user")).thenReturn(rows);
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            assertTrue(crawler.videos("same.user","评论,前六条",Map.of("works_count","100"),storage).complete());
+            assertTrue(device.commands.isEmpty()); verify(storage,never()).saveVideo(anyString(),anyString(),anyMap());
+        }
+    }
+
+    @Test void startsWithTopLeftCoverEvenWhenAccessibilityChildrenAreReversed() throws Exception {
+        var device=new FixtureDevice() {
+            @Override public String source() {
+                if(!stage.equals("profile")) return super.source();
+                return "<hierarchy><n class='androidx.recyclerview.widget.RecyclerView'>"
+                        + "<n class='android.widget.ImageView' bounds='[600,600][900,1000]'/><n class='android.widget.ImageView' bounds='[300,600][600,1000]'/>"
+                        + "<n class='android.widget.ImageView' bounds='[0,600][300,1000]'/></n></hierarchy>";
+            }
+        };
+        device.stage="profile";
+        var storage=mock(TikTokStorageService.class); Video saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            assertTrue(crawler.videos("same.user","前六条",Map.of("works_count","1"),storage).complete());
+            assertTrue(device.commands.contains(List.of("input","tap","150","800")));
+            assertFalse(device.commands.contains(List.of("input","tap","750","800")));
+        }
+    }
+
+    @Test void commentFailureFinishesThatPassAndContinuesToNextVideo() throws Exception {
+        System.setProperty("TIKTOK_COMMENT_LIMIT","1");
+        var device=new FixtureDevice() {
+            @Override public String shell(String... args) {
+                if(videoIndex==0 && List.of(args).equals(List.of("input","tap","850","550"))) throw new IllegalStateException("comment panel unavailable");
+                return super.shell(args);
+            }
+        };
+        device.stage="profile"; device.partialComments=true;
+        var storage=mock(TikTokStorageService.class); List<Video> saved=new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call->List.copyOf(saved));
+        doAnswer(call->{Map<String,Object> data=call.getArgument(2); Video row=new Video();row.setUid(data.get("uid").toString());
+            row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(data));saved.removeIf(old->old.getUid().equals(row.getUid()));saved.add(row);return null;
+        }).when(storage).saveVideo(anyString(),anyString(),anyMap());
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","2"),storage);
+            assertTrue(result.complete()); assertEquals(2,saved.size());
+            var first=com.alibaba.fastjson.JSON.parseObject(saved.get(0).getJsonString());
+            assertTrue(first.getBooleanValue("comment_collection_finished"));assertFalse(first.getBooleanValue("comments_complete"));
+            assertEquals("comment panel unavailable",first.getString("comments_error"));
+        }
+    }
+
+    @Test void refreshesCommentRowsAfterProfileReturnBeforeScrolling() throws Exception {
+        System.setProperty("TIKTOK_COMMENT_PROFILE_ENABLED", "true");
+        System.setProperty("TIKTOK_COMMENT_LIMIT", "2");
+        var device = new FixtureDevice() {
+            String person;
+            boolean reordered;
+            int loadingReads;
+            @Override public String source() {
+                if (person != null) return "<hierarchy><n text='@" + person + "'/><n text='Followers 0'/><n text='Following 0'/></hierarchy>";
+                if (!commentPanel) return super.source();
+                if (reordered && loadingReads++ < 10) return "<hierarchy><n text='Comments'/></hierarchy>";
+                String second = reordered ? "gamma" : "beta";
+                return "<hierarchy>" + row("alpha", 700) + row(second, 900) + "</hierarchy>";
+            }
+            String row(String user, int y) {
+                return "<row><n resource-id='com.zhiliaoapp.musically:id/user_name' text='" + user + "' bounds='[100,"+y+"][300,"+(y+30)+"]'/>"
+                        + "<n resource-id='com.zhiliaoapp.musically:id/comment_text' text='comment "+user+"'/><n text='Reply'/></row>";
+            }
+            @Override public String shell(String... args) {
+                if (List.of(args).equals(List.of("input", "keyevent", "4")) && person != null) {
+                    reordered = true; person = null; commentPanel = true; return "";
+                }
+                String result = super.shell(args);
+                if (List.of(args).equals(List.of("input", "tap", "200", "715"))) { person="alpha"; commentPanel=false; }
+                if (List.of(args).equals(List.of("input", "tap", "200", "915"))) { person=reordered?"gamma":"beta"; commentPanel=false; }
+                return result;
+            }
+        };
+        device.stage="profile"; device.partialComments=true;
+        TikTokStorageService storage=mock(TikTokStorageService.class);
+        Video saved=new Video(); saved.setUid("tiktok:1234567890123456789"); saved.setJsonString("{\"comments_complete\":true}");
+        when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","1"),storage);
+            assertTrue(result.complete());
+            var rows=(List<Map<String,Object>>)result.videos().get(0).get("comments");
+            assertEquals(List.of("alpha","gamma"),rows.stream().map(r->r.get("nickname")).toList());
+            assertTrue(rows.stream().allMatch(r->r.get("user_uid")!=null));
+        }
+    }
+
+    private static class FixtureDevice implements TikTokDevice {
+        String stage = "home";
+        String query = "";
+        boolean loginRequired;
+        String loginMessage = "登录以继续使用搜索功能";
+        boolean closed;
+        boolean partialComments;
+        boolean commentPanel;
+        int videoIndex;
+        List<List<String>> commands = new ArrayList<>();
+        public String source() {
+            if (loginRequired) return "<hierarchy><n text='" + loginMessage + "'/></hierarchy>";
+            if (commentPanel) return "<hierarchy><row><n resource-id='com.zhiliaoapp.musically:id/user_name' text='User'/>"
+                    + "<n resource-id='com.zhiliaoapp.musically:id/comment_text' text='Real comment'/></row></hierarchy>";
+            return switch (stage) {
+                case "home" -> "<hierarchy><n resource-id='com.zhiliaoapp.musically:id/gk_' clickable='true' bounds='[0,40][100,120]'/>"
+                        + "<n resource-id='com.zhiliaoapp.musically:id/gk_' clickable='true' bounds='[800,40][900,120]'/></hierarchy>";
+                case "search" -> "<hierarchy><n class='android.widget.EditText' text='" + query + "' bounds='[80,40][700,120]'/></hierarchy>";
+                case "profile" -> "<hierarchy><n text='@same.user'/><n text='粉丝 12'/><n text='关注 3'/>"
+                        + "<n class='androidx.recyclerview.widget.RecyclerView'><n class='android.widget.ImageView' bounds='[0,600][300,1000]'/></n></hierarchy>";
+                default -> "<hierarchy><n content-desc='https://www.tiktok.com/@same.user/video/" + (1234567890123456789L + videoIndex) + "'/>"
+                        + "<n resource-id='com.zhiliaoapp.musically:id/cn1' text='" + (partialComments ? 2 : 0) + "'/>"
+                        + "<n content-desc='Read or add comments' bounds='[800,500][900,600]'/></hierarchy>";
+            };
+        }
+        public String currentPackage() { return DeviceProfiles.TIKTOK; }
+        public void activate(String appPackage) { fail("Already running; should not relaunch"); }
+        public String shell(String... arguments) {
+            var args = List.of(arguments); commands.add(args);
+            if (args.equals(List.of("input", "tap", "850", "80"))) stage = "search";
+            if (args.size() == 3 && args.get(1).equals("text")) query = args.get(2);
+            if (args.equals(List.of("input", "keyevent", "66"))) stage = "profile";
+            if (args.equals(List.of("input", "tap", "150", "800"))) stage = "video";
+            if (args.equals(List.of("input", "tap", "850", "550"))) commentPanel = true;
+            if (args.equals(List.of("input", "keyevent", "4"))) commentPanel = false;
+            if (args.size() > 2 && args.get(1).equals("swipe") && !commentPanel) videoIndex++;
+            return "";
+        }
+        public byte[] screenshot() { return new byte[]{1, 2, 3}; }
+        public int width() { return 900; }
+        public int height() { return 1600; }
+        public void close() { closed = true; }
+    }
+}

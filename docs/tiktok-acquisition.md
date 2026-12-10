@@ -1,0 +1,114 @@
+# TikTok 采集接入与单项验收
+
+## 日常使用
+
+沿用现有“人员信息获取”页面，设备选择 `192.168.0.27:5555`，账号填写 `yua_mikami` 或 `@yua_mikami`，勾选 `视频,基本信息,评论,前六条`。设备决定平台，新增账号自动保存为 `tiktok:yua_mikami`。其他设备继续使用原抖音分支。
+
+5558 是 `video_tags` 人员任务主键。该行的状态与 `run_log` 中的开始、进度、结束日志分开保存；不能根据手工设置的状态 2 判断实际采集成功。当前验收通过原来的 `DouyinVideoService.asyncCrawlTask` 异步入口派发，再由 TikTok 专用切面选择采集实现。日志中同设备的“抖音”文字自动替换为“TikTok”。
+
+数据继续进入现有 MySQL `phone` 库的 `account`、`video`、`comment` 业务表，设备为该地址对应的设备 ID 7。可在原有账号、作品、评论和运行日志页面按 `tiktok:yua_mikami` 检索。视频 UID 为 `tiktok:作品ID`，录屏与图片放在 `phone.profile/tiktok/`。
+
+文件分类和命名沿用抖音结构，仅将采集根目录隔离到 `tiktok/`：
+
+```text
+douyin_output/
+└─ tiktok/
+   ├─ images/screenshot_001_<时间>.png
+   ├─ touxiang/<UUID>_profile_screen.png
+   ├─ video/yua_mikami/video_001_<时间>_part01.mp4
+   ├─ videosDir/comments_192_168_0_27_5555_<作品ID>.json
+   └─ zhuye/<UUID>_profile_screen.png
+```
+
+每条视频结束后保存本次最终评论 JSON，包含实际评论、`complete`、`collection_finished` 和停止原因；即使未采全，它也是已结束的结果文件，后续不会读取它续采。调试证据及验收记录位于 `videosDir/failures`、`videosDir/trace`、`videosDir/runs`。文件路径由 `TikTokPaths` 统一管理；原有抖音目录和文件不移动。
+
+旧版 TikTok 平铺文件的整理工具为 `scripts/tiktok/TikTokFileMigration.java`：`--stage` 只复制和校验，不改库；设备任务停止后，`--apply` 备份原记录并在事务中更新同一设备、同一账号的文件路径，确认没有遗漏和缺失文件。随后运行 `scripts/tiktok/Complete-StorageMigration.ps1 -ReportDirectory <迁移报告目录> -CollectorPid <已退出的采集进程ID>`，按校验清单移除旧路径别名，将无引用的旧测试文件移入项目 `target/tiktok-storage-archive/`。两步均不修改抖音文件。恢复任务时不加 `-CleanSample`，已结束视频的评论会直接跳过。
+
+已有查询接口（沿用原登录鉴权）：
+
+- `/module/VideoTags/list?devId=192.168.0.27:5555&douyinId=tiktok:yua_mikami`
+- `/module/account/list?douyinId=tiktok:yua_mikami`
+- `/module/video/list?douyinId=tiktok:yua_mikami`
+- `/module/RunLog/list?devId=192.168.0.27:5555&douyinId=tiktok:yua_mikami`
+
+也可 POST `/module/tiktok/tasks`，请求体 `{"douyinId":"yua_mikami","tags":"视频,基本信息,评论,前六条"}`；省略设备时默认上述 TikTok 地址。
+
+## 采集口径
+
+- 主页顺序前六条，包含置顶作品。已保存六条后只补采这六条，不新增第七条。分享链接必须确认作品 ID 和发布者，防止串号。
+- 录屏复用现有 `AdbVideoRecorder`、`RecordingIntegrity`、FFmpeg。能读到时长时按时长录制，单视频最长 900 秒；读不到时长时沿用抖音实际的 30 秒兜底。每段 30 秒，原分辨率、20 Mbps；校验文件、时长和画面变化，静止录屏重试。元数据明确记录时长来源和是否截断。
+- 评论按现有抖音每视频最多 2000 条的策略，展开可见回复、翻页、去重。达到 2000 条称为完成既定采集策略，不代表平台全部评论。低于 2000 的联调限额会明确标记为样本未完成。
+- 默认访问评论人员主页，读取实际展示的用户名、粉丝/关注/获赞/作品数、签名、头像和主页截图。平台未展示的字段保留未知，不推断年龄、性别、IP。默认不限制会话时间，热门置顶作品的人员资料采集可能持续较久。
+- 按用户最新要求，每条视频的评论只采集一次，尽可能多获取，本次结束后直接进入下一条，不再补采该视频。不读取或写入跨任务续采断点。`comment_collection_finished` 表示本视频本次采集已结束；`comments_complete` 单独记录评论是否采全，两者分开。前六条的有效录屏和单次评论处理都结束后，任务即可完成，不受评论是否全部采完阻塞。
+- 采集过程中每 30 秒写入数据库和进度日志供查看，结束时保存本次全部实际评论，包括未取得完整主页资料的评论。列表到底、停滞、评论异常、达到上限或设备内存紧张都会记录真实停止原因并转入下一条；登录失效/人工验证等导致设备无法继续工作的情况仍明确中止。
+- 连续访问人员主页会使当前 TikTok 应用缓存增长。每 10 次实际访问检查 Android Dalvik 已分配堆内存，默认达到 300 MB 时结束该视频评论本次采集（不是全量完成），在转入下一条视频前释放应用缓存。只定位下一条作品，不重新打开已结束视频的评论。阈值配置为 `TIKTOK_COMMENT_MAX_HEAP_MB`。
+- `前六条` 之外的所有作品模式需要实际作品总数才能确认完成。地点、附近、综合视频、关注/粉丝名单尚未适配，提交会明确失败。
+
+## 本机环境与启动
+
+已准备 JDK 21、现代 platform-tools ADB、FFmpeg/ffprobe，用户提供的 `Appium Settings.apk`（`io.appium.settings 3.4.0`）已安装，用于读取作品复制链接。
+
+默认传输为原生 ADB：随 JAR 提供约几 KB 的 DEX 辅助包，使用 shell `app_process` 和 Android UiAutomation 读取界面，无需安装 UIA2 test APK 或运行 Appium 服务。一个任务复用一个页面读取连接，避免每次读取重新启用无障碍造成的卡顿；任务结束关闭连接。源码为 `scripts/tiktok/android/UiDump.java`，重建执行 `scripts/tiktok/Build-UiDump.ps1`。
+
+此前 UIA2 test APK 安装触发蓝叠原生崩溃，旧 UiAutomator1 在播放页也有卡顿/崩溃，因此 Appium 仅保留为可选诊断方式。默认不自动安装该测试 APK。
+
+蓝叠仅运行 TikTok 实例 `Pie64_1`，实际内部 ADB 监听 `127.0.0.1:5565`。现有 Windows 端口代理 `192.168.0.27:5555 -> 127.0.0.1:5555` 通过专用 Node 本地桥连接到 5565；桥脚本为 `scripts/tiktok/adb-loopback-bridge.cjs`。`Start-TikTok.ps1` 检查并按需启动该桥。ADB 服务自身仍使用 5037。
+
+```powershell
+./scripts/Start-TikTok.ps1
+./scripts/Start-TikTokServer.ps1 -CheckOnly
+# 正常调度，仅运行 TikTok 设备
+./scripts/Start-TikTokServer.ps1
+# 单项验收同一条任务
+./scripts/Start-TikTokServer.ps1 -TaskId 5558
+# 如需清理旧样本后重测，仅删除该任务账号和该设备的数据，先备份
+./scripts/Start-TikTokServer.ps1 -TaskId 5558 -CleanSample
+```
+
+清理/验收的数据库前后快照在 `D:/douyin_output/tiktok/videosDir/runs/<运行时间>/`。SQL 联表显式按二进制比较 TikTok UID，兼容现有业务表不同的排序规则，不修改共享数据库结构。
+
+## 主服务器 192.168.0.61
+
+部署新的 `target/tiktok-release/phone.jar`，配置示例见 `scripts/tiktok/server-192.168.0.61.env.example`。Windows 使用同一启动脚本，显式指定该服务器自己的 `-AdbPath`、`-JavaHome`、`-Ffmpeg`、`-Ffprobe`、`-OutputRoot` 和 `-Jar`；Linux 可参考 `scripts/tiktok/start-server-linux.sh`。
+
+现有主服务同时调度抖音设备时，沿用原 `DOUYIN_*` 配置，仅增加 `TIKTOK_*` 参数；如原来限定了调度设备列表，将 `192.168.0.27:5555` 追加到原列表。上述启动脚本默认是本次单设备测试/专用 TikTok 进程，不能直接用其设备过滤配置覆盖现有抖音设备列表。
+
+主服务器上安装 JDK 21、ADB platform-tools、FFmpeg/ffprobe，沿用项目数据库和 Redis 凭据，不把密码写入示例。服务器只连接 `192.168.0.27:5555`，不启动本地模拟器，不需要连接本机 5037，也不需要远程 Appium。
+
+在 0.27 上保持 TikTok 蓝叠及桥进程运行；在 0.61 上先执行：
+
+```text
+adb connect 192.168.0.27:5555
+adb -s 192.168.0.27:5555 get-state
+adb -s 192.168.0.27:5555 shell pm path com.zhiliaoapp.musically
+```
+
+随后在服务器运行 `-CheckOnly` 再启动服务。录屏会通过 ADB 拉回运行 Java 的服务器，服务器输出目录需与其 `phone.profile` 一致，供现有 `/profile/` 资源接口访问。本机已验证使用 LAN 地址连接与录屏；尚未在主服务器实际部署/验证远程连接。0.27 的防火墙可将该设备端口的访问来源限定为 192.168.0.61；本轮未修改系统防火墙。
+
+## 验证与证据
+
+```powershell
+./scripts/Test-TikTok.ps1 -Maven D:/apache-maven-3.8.1/bin/mvn.cmd
+$env:JAVA_HOME='C:/Program Files/Java/jdk-21'
+& D:/apache-maven-3.8.1/bin/mvn.cmd -B -ntp '-Dphone.build.directory=target/tiktok-release' '-Dmaven.test.skip=true' package
+```
+
+隔离测试 POM 复用生产源码和依赖，仅选择新增 TikTok 测试，不修改原 POM。原有 `EmulatorCollectionSmokeTest` 调用了不存在的构造方法，直接 `mvn test` 有既有编译问题，本轮未修改该文件。新增测试覆盖原抖音路由、平台默认值、原任务派发、主页封面按从上到下/从左到右排序、累计六条上限、不读取/不生成续采断点、评论异常继续下一条、已结束的部分评论不再获取、保留缺少人员资料的评论正文、分类文件路径、最终评论 JSON、真实 MyBatis 存储和同名数据隔离。2026-12-10 17:58 最新验证 45 项，44 通过，1 项实机条件测试默认跳过，发布包构建成功。
+
+已完成的独立实机验证：
+
+- 精确搜索并读取 `yua_mikami`，获取主页前六条作品 ID。
+- 真机录屏 1080×1920、29.94 秒，通过画面变化校验：`target/tiktok-full/recording-helper/1796874467147/`。
+- 评论正文加实际人员主页字段联调：`target/tiktok-full/comment-profile/1796874698255/`，1 条样本明确为未完整。
+- 15:32 评论、展开回复、主页资料及返回流程的实机测试通过（当时全部 37 项通过）。证据为 `target/tiktok-tests/target/tiktok-full/profile-diagnostic/1796887784132/`。限额 12 的联调样本仍明确为未完整；后续修复了底部时间节点尚不可见时产生重复身份的问题，并增加回归测试。
+- 新版持久 ADB 读取层连续三次读取：`target/tiktok-full/stream-probe-*.xml`，首次 1.33 秒，后续约 0.28/0.52 秒。
+- 历史同任务内存回收验证：`target/tiktok-full/single-pass-diagnostic/`。后续按用户“不再对同一视频补采”的新规则，已取消同视频重开评论，改为只在切换到下一条视频时处理缓存。未采全的数据仍如实入库，每条结束时保存本次最终 JSON，并如实标记完整性。
+- 原生产导入的 6 条基础信息与 13 条评论属于旧样本，已在重测前按授权备份并清理，不能作为当前完整任务结果。
+
+本次验收按用户最新要求停止，不再进入第 4 至 6 条：任务 5558 已按用户要求设为已完成（状态 2），实际保留 3 条有效录屏和 1,360 条评论，其中 1,342 条具有已获取的评论者身份资料。三条评论数分别为 32、311、1,017，均保留真实的未采全标记和停止原因；第三条在用户要求停止时保存结果。这是用户终止的三条样本，不作为六条全部完成的证据。已结束的视频不会再补采评论。
+
+停止及入库回读证据：`target/tiktok-full/user-stop-saved-state.log`、`target/tiktok-full/user-completed-task.log`。测试采集进程退出后不自动重启，供用户开展实际环境测试。之后正常任务仍按提交的条数执行，不受本次人工停止影响。
+
+文件整理已完成：2,521 个已有文件复制并校验，1,346 条业务记录更新文件路径，3 份最终评论 JSON 合计 1,360 条。迁移检查没有遗漏路径或缺失文件；旧路径别名清理后，`tiktok/` 根目录仅保留上述五个分类目录。300 个无引用的旧测试文件已移入项目备份目录。报告在 `target/tiktok-storage-migration/applied-1796900272139/`，最终数据库与录屏校验在 `target/tiktok-full/final-migrated-state.log`，新版发布包为 `target/tiktok-release/phone.jar`。
+
+本轮仅新增 TikTok 文件，原有抖音 Java、Mapper、配置逻辑均保持不变；工作区原先的 `application.yml` 修改保留。
