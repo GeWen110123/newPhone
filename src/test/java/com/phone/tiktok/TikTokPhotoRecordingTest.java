@@ -2,6 +2,8 @@ package com.phone.adb;
 
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import com.phone.common.config.RuoYiConfig;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.nio.file.*;
@@ -40,7 +42,9 @@ class TikTokPhotoRecordingTest {
         assertFalse(metadata.containsKey("recording_complete"));
     }
 
-    @Test void staticPhotoProducesARealFifteenSecondFileWithoutTappingOrMotionChecks() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings={"photo","unknown","read_error","known","multiple_segments"})
+    void staticScreenUsesPageDurationOrFifteenSecondsWithoutMotionChecks(String scenario) throws Exception {
         String ffmpeg=AndroidCollector.setting("FFMPEG_PATH",DouyinPathUtils.resolve("ffmpeg","bin","ffmpeg.exe"));
         assumeTrue(Files.isRegularFile(Path.of(ffmpeg)),"FFmpeg required for media integration test");
         Path shortFile=directory.resolve("static-source.mp4");
@@ -49,23 +53,36 @@ class TikTokPhotoRecordingTest {
                 .redirectOutput(directory.resolve("fixture.log").toFile()).start();
         try {assertTrue(process.waitFor(30,TimeUnit.SECONDS));assertEquals(0,process.exitValue());}
         finally{if(process.isAlive())process.destroyForcibly();}
-        var device=device("<hierarchy>"+PLAYER+"<n resource-id='app:id/s6a' text='Photo'/></hierarchy>");
+        boolean known=scenario.equals("known") || scenario.equals("multiple_segments");
+        int seconds=scenario.equals("multiple_segments")?32:known?12:15;
+        String body=scenario.equals("photo")?"<n resource-id='app:id/s6a' text='Photo'/>"
+                :known?"<n resource-id='app:id/r70' text='00:"+seconds+"'/>"
+                :"<n class='android.widget.SeekBar' bounds='[20,1800][1060,1850]'/>";
+        String xml="<hierarchy>"+PLAYER+body+"</hierarchy>";
+        var device=device(xml);when(device.height()).thenReturn(1920);
+        if(scenario.equals("unknown"))when(device.holdSeekStart()).thenReturn(xml);
+        if(scenario.equals("read_error"))when(device.holdSeekStart()).thenThrow(new IllegalStateException("Timeline unavailable"));
         var recorder=mock(AdbVideoRecorder.class);
         doAnswer(call->{Files.copy(shortFile,call.getArgument(2,Path.class));return null;})
-                .when(recorder).recordSegment(eq(DeviceProfiles.tiktokSerial()),eq(15),any(Path.class));
+                .when(recorder).recordSegment(eq(DeviceProfiles.tiktokSerial()),anyInt(),any(Path.class));
         var metadata=metadata();
         new TikTokRecorder(device,DeviceProfiles.tiktokSerial(),directory,recorder).record(metadata,"1234567890123456789");
-        verify(recorder,times(1)).recordSegment(eq(DeviceProfiles.tiktokSerial()),eq(15),any(Path.class));
-        verify(device,never()).shell(any(String[].class));verify(device,never()).screenshot();verify(device,never()).holdSeekStart();
-        assertEquals("photo",metadata.get("media_type"));assertEquals("tiktok_photo_15_seconds",metadata.get("recording_policy"));
-        assertEquals(15,metadata.get("recording_target_seconds"));assertEquals(true,metadata.get("recording_complete"));
+        if(seconds>30) {
+            verify(recorder).recordSegment(eq(DeviceProfiles.tiktokSerial()),eq(30),any(Path.class));
+            verify(recorder).recordSegment(eq(DeviceProfiles.tiktokSerial()),eq(2),any(Path.class));
+        }else verify(recorder).recordSegment(eq(DeviceProfiles.tiktokSerial()),eq(seconds),any(Path.class));
+        verifyNoMoreInteractions(recorder);
+        verify(device,never()).shell(any(String[].class));verify(device,never()).screenshot();
+        if(scenario.equals("photo"))assertEquals("photo",metadata.get("media_type"));
+        assertEquals(known?"tiktok_page_duration":"tiktok_15_second_fallback",metadata.get("recording_policy"));
+        assertEquals(seconds,metadata.get("recording_target_seconds"));assertEquals(true,metadata.get("recording_complete"));
+        assertEquals(known?seconds:-1,metadata.get("page_duration_seconds"));
+        assertEquals(0,metadata.get("recording_start_buffer_seconds"));assertEquals("disabled",metadata.get("recording_motion_check"));
         assertEquals(false,metadata.get("recording_motion_verified"));assertEquals(true,metadata.get("recording_static_tail_padded"));
-        assertEquals(2,((Number)metadata.get("recording_raw_duration_seconds")).doubleValue(),.05);
-        assertEquals(15,((Number)metadata.get("recording_actual_seconds")).doubleValue(),.05);
-        try(var files=Files.walk(directory.resolve("video"))) {
-            Path result=files.filter(p->p.toString().endsWith(".mp4")).findFirst().orElseThrow();
-            assertEquals(15,RecordingIntegrity.verify(result,15),.05);
-        }
+        assertEquals(seconds>30?4:2,((Number)metadata.get("recording_raw_duration_seconds")).doubleValue(),.05);
+        assertEquals(seconds,((Number)metadata.get("recording_actual_seconds")).doubleValue(),.05);
+        Path result=directory.resolve(metadata.get("video_path").toString().substring(9));
+        assertEquals(seconds,RecordingIntegrity.verify(result,seconds),.05);
     }
 
     private static TikTokUi ui(String body){return new TikTokUi("<hierarchy>"+body+"</hierarchy>");}

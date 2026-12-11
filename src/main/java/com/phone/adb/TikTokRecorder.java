@@ -1,8 +1,5 @@
 package com.phone.adb;
 
-import javax.imageio.ImageIO;
-import java.io.ByteArrayInputStream;
-import java.awt.image.BufferedImage;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -24,40 +21,47 @@ final class TikTokRecorder {
         TikTokUi initial=new TikTokUi(device.source());
         requirePlayer(initial);
         boolean photo="photo".equals(metadata.get("media_type")) || initial.photoPost();
-        var prepared=photo ? new TikTokPlayback.Prepared(-1,false,false,false) : new TikTokPlayback(device).prepare();
+        var prepared=new TikTokPlayback.Prepared(initial.durationSeconds(),false,false,false);
+        if(prepared.durationSeconds()<=0 && !photo) {
+            try {prepared=new TikTokPlayback(device).prepare();}
+            catch(Exception error) {
+                if(error instanceof InterruptedException || Thread.currentThread().isInterrupted())throw error;
+                device.releaseSeek();
+                requirePlayer(new TikTokUi(device.source()));
+                metadata.put("duration_read_error",Objects.toString(error.getMessage(),error.getClass().getSimpleName()));
+            }
+        }
         if(prepared.held())device.releaseSeek();
         int duration=prepared.durationSeconds();
         boolean known = duration > 0;
-        int buffer=known?1:0;
-        int seconds = photo ? 15 : known ? Math.min(900, duration+buffer) : 30;
+        int seconds = known ? duration : 15;
         if(photo)metadata.put("media_type","photo");
         metadata.put("duration_known", known);
         metadata.put("recording_target_seconds", seconds);
         metadata.put("page_duration_seconds",known?duration:-1);
-        metadata.put("recording_start_buffer_seconds",buffer);
-        metadata.put("recording_capture_mode",photo?"photo":"full_loop");
-        metadata.put("recording_policy", photo ? "tiktok_photo_15_seconds" : known ? "tiktok_timeline_with_start_buffer" : "douyin_30_second_fallback");
-        metadata.put("recording_truncated", known && duration+buffer > 900);
+        metadata.put("recording_start_buffer_seconds",0);
+        metadata.put("recording_capture_mode","timed");
+        metadata.put("recording_policy", known ? "tiktok_page_duration" : "tiktok_15_second_fallback");
+        metadata.put("recording_truncated", false);
         metadata.put("recording_seek_start_confirmed",prepared.fromStart());
         metadata.put("recording_from_start_confirmed",false);
         Path directory=TikTokPaths.videoDirectory(output,metadata.get("author").toString());
         String stamp = String.format("video_%03d_%d",((Number)metadata.get("video_index")).intValue(),System.currentTimeMillis());
         List<Path> parts = new ArrayList<>();
+        double rawSeconds=0;
+        boolean padded=false;
         for (int offset = 0, part = 0; offset < seconds; offset += 30, part++) {
             int length = Math.min(30, seconds - offset);
             Path file = directory.resolve(stamp + String.format("_part%02d.mp4",part+1));
-            for (int retry = 0; ; retry++) {
-                if(photo) requirePlayer(new TikTokUi(device.source())); else ensurePlaying();
-                recorder.recordSegment(serial, length, file);
-                if(photo) {
-                    requirePlayer(new TikTokUi(device.source()));
-                    normalizePhotoDuration(file,metadata);
-                    break;
-                }
-                RecordingIntegrity.verify(file, length);
-                if (!RecordingMotion.isFrozen(file, length)) break;
-                if (retry >= 2) throw new IllegalStateException("TikTok 录屏持续为静止画面，未标记完成: " + id);
+            requirePlayer(new TikTokUi(device.source()));
+            recorder.recordSegment(serial, length, file);
+            double raw=RecordingIntegrity.verify(file,0);
+            rawSeconds+=raw;
+            if(!RecordingIntegrity.hasSufficientDuration(raw,length)) {
+                normalizeDuration(file,length);
+                padded=true;
             }
+            RecordingIntegrity.verify(file,length);
             parts.add(file);
         }
         Path result = parts.get(0);
@@ -75,12 +79,14 @@ final class TikTokRecorder {
         double actual=RecordingIntegrity.verify(result, seconds);
         metadata.put("recording_duration_seconds",actual);
         metadata.put("recording_actual_seconds",actual);
-        metadata.put("recording_motion_verified", !photo);
-        metadata.put("recording_motion_check",photo?"not_applicable_photo":"passed");
+        metadata.put("recording_raw_duration_seconds",rawSeconds);
+        metadata.put("recording_static_tail_padded",padded);
+        metadata.put("recording_motion_verified", false);
+        metadata.put("recording_motion_check","disabled");
         metadata.put("recording_complete", true);
         metadata.put("video_path", DouyinPathUtils.webPath(result.toString()));
-        System.out.printf("[tiktok-recording] id=%s target=%d actual=%.3f pageDuration=%d durationKnown=%s motionVerified=%s file=%s%n", id, seconds,actual,duration,known,!photo,result);
-        TikTokProgress.reportImportant((photo?"图片作品 ":"视频 ") + id + "：录屏文件实测 " + String.format(Locale.ROOT,"%.3f",actual) + " 秒，录制目标="+seconds+" 秒，"+(photo?"图片作品固定15秒，允许静止画面":"页面总时长="+(known?duration+" 秒":"未显示，使用30秒兜底")+"，动态画面校验通过"));
+        System.out.printf("[tiktok-recording] id=%s target=%d actual=%.3f pageDuration=%d durationKnown=%s motionCheck=disabled file=%s%n", id, seconds,actual,duration,known,result);
+        TikTokProgress.reportImportant((photo?"图片作品 ":"视频 ") + id + "：录屏文件实测 " + String.format(Locale.ROOT,"%.3f",actual) + " 秒，录制目标="+seconds+" 秒，页面总时长="+(known?duration+" 秒":"未获取，使用15秒兜底")+"，不检查播放状态");
     }
 
     private void requirePlayer(TikTokUi ui) {
@@ -88,43 +94,21 @@ final class TikTokRecorder {
             throw new IllegalStateException("当前不是 TikTok 作品播放页，停止录屏");
     }
 
-    /** Android's encoder may emit no frames after a still image; preserve that final frame until 15s. */
-    private void normalizePhotoDuration(Path file,Map<String,Object> metadata) throws Exception {
-        double raw=RecordingIntegrity.verify(file,0);
-        metadata.put("recording_raw_duration_seconds",raw);
-        boolean pad=raw<15;
-        metadata.put("recording_static_tail_padded",pad);
-        if(!pad)return;
-        Path normalized=file.resolveSibling(file.getFileName()+".photo.mp4");
+    /** Android may stop emitting frames on a static screen; retain its last frame to the timed end. */
+    private void normalizeDuration(Path file,int seconds) throws Exception {
+        Path normalized=file.resolveSibling(file.getFileName()+".timed.mp4");
         String ffmpeg=AndroidCollector.setting("FFMPEG_PATH",DouyinPathUtils.resolve("ffmpeg","bin","ffmpeg.exe"));
         Process process=new ProcessBuilder(ffmpeg,"-y","-i",file.toString(),"-an","-vf",
-                "tpad=stop_mode=clone:stop_duration=15,trim=duration=15,setpts=PTS-STARTPTS",
+                "tpad=stop_mode=clone:stop_duration="+seconds+",trim=duration="+seconds+",setpts=PTS-STARTPTS",
                 "-r","30","-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p",
                 "-movflags","+faststart",normalized.toString()).redirectErrorStream(true)
-                .redirectOutput(Path.of(file+".photo.log").toFile()).start();
+                .redirectOutput(Path.of(file+".timed.log").toFile()).start();
         try {
             if(!process.waitFor(120,TimeUnit.SECONDS) || process.exitValue()!=0)
-                throw new IllegalStateException("TikTok 图片录屏补齐15秒失败");
-            RecordingIntegrity.verify(normalized,15);
+                throw new IllegalStateException("TikTok 录屏补齐目标时长失败: "+seconds+" 秒");
+            RecordingIntegrity.verify(normalized,seconds);
             Files.move(normalized,file,StandardCopyOption.REPLACE_EXISTING);
         } finally {if(process.isAlive())process.destroyForcibly();}
     }
 
-    private void ensurePlaying() throws Exception {
-        for (int attempt = 0; attempt < 6; attempt++) {
-            if (!DeviceProfiles.appPackage(serial).equals(device.currentPackage())) throw new IllegalStateException("录屏时已离开 TikTok");
-            BufferedImage first = frame(); Thread.sleep(450); BufferedImage second = frame();
-            if (RecordingMotion.framesDiffer(first, second)) return;
-            if (attempt % 2 == 1) tap(device.width() / 2, device.height() / 2);
-            Thread.sleep(500);
-        }
-        throw new IllegalStateException("TikTok 播放画面未就绪，停止录屏");
-    }
-    private BufferedImage frame() throws Exception {
-        BufferedImage image = ImageIO.read(new ByteArrayInputStream(device.screenshot()));
-        if (image == null) throw new IllegalStateException("无法读取 TikTok 播放截图");
-        int top = image.getHeight() / 10, height = image.getHeight() * 56 / 100;
-        return image.getSubimage(0, top, image.getWidth(), Math.min(height, image.getHeight() - top));
-    }
-    private void tap(int x, int y) { device.shell("input", "tap", "" + x, "" + y); }
 }
