@@ -25,6 +25,8 @@ public class TikTokCrawler implements AutoCloseable {
     private int profilesSinceMemoryCheck;
     private final Map<String, Map<String, Object>> commenterProfiles = new HashMap<>();
     private final Set<String> photoIds = new HashSet<>();
+    private final Map<String,TikTokProfileStats.Count> worksCounts=new HashMap<>();
+    private final Set<String> worksCountLookups=new HashSet<>();
 
     public record Result(List<Map<String, Object>> videos, boolean complete, String message) {}
 
@@ -83,7 +85,12 @@ public class TikTokCrawler implements AutoCloseable {
             }).sorted(Comparator.comparingInt(n -> id(n, "spw", "unique_id", "user_unique_id") ? 0 : 1)).findFirst();
             if (candidate.isPresent()) {
                 tap(candidate.get());
-                return saveProfile(expected, await(p -> confirmedProfile(p,expected), "目标 TikTok 主页",30000));
+                pause(500);
+                TikTokUi opened=await(p -> confirmedProfile(p,expected) || hasSearchField(p),"目标 TikTok 主页",30000);
+                if(confirmedProfile(opened,expected))return saveProfile(expected,opened);
+                // Search results can switch from their cached Users layout to fresh Top results after the tap.
+                // Re-read the category and exact user row rather than waiting on that obsolete coordinate.
+                continue;
             }
             else pause(700);
         }
@@ -101,7 +108,46 @@ public class TikTokCrawler implements AutoCloseable {
         // Fixture transports need not supply decodable images; real screenshots do.
         String avatar = avatar(ui, device.screenshot(), "avatar_" + profile.get("id"));
         if (!avatar.isBlank()) profile.put("touxiang", avatar);
+        updateWorksCount(username,profile,ui);
         return profile;
+    }
+
+    private void updateWorksCount(String username,Map<String,Object> profile,TikTokUi ui) throws Exception {
+        long displayed=Long.parseLong(profile.get("works_count").toString());
+        long visible=ui.nodes().stream().filter(this::postCover).map(n->n.getAttribute("bounds")).filter(b->!b.isBlank()).distinct().count();
+        if(displayed>=visible && Boolean.TRUE.equals(profile.get("works_count_exact"))) {
+            saveWorksCount(username,profile,new TikTokProfileStats.Count(displayed,profile.get("works_count_source").toString()));
+            return;
+        }
+        TikTokProfileStats.Count count=worksCounts.get(username);
+        if(displayed>=0){profile.put("works_count_estimate",Long.toString(displayed));profile.put("works_count","-1");profile.put("works_count_source","not_verified");}
+        profile.put("works_count_exact",false);
+        if(ui.has("This account is private","此账号为私密账号","这是私密账号"))return;
+        if(count==null && !worksCountLookups.add(username))return;
+        if(count==null) {
+            try {count=TikTokProfileStats.parse(device.profileHtml(username),username).orElse(null);}
+            catch(Exception error) {
+                if(error instanceof InterruptedException || Thread.currentThread().isInterrupted())throw error;
+                profile.put("works_count_lookup_error",Objects.toString(error.getMessage(),error.getClass().getSimpleName()));
+            }
+        }
+        if(count!=null && count.value()<visible){profile.put("works_count_lookup_error","公开主页计数小于 App 可见作品数，改用网格核验");count=null;}
+        if(count==null && !ui.has("This account is private","此账号为私密账号","这是私密账号"))
+            count=TikTokWorksCounter.count(device,username,ui,this::postCover).orElse(null);
+        if(count!=null) {
+            saveWorksCount(username,profile,count);
+        } else profile.put("works_count_exact",false);
+    }
+
+    private void saveWorksCount(String username,Map<String,Object> profile,TikTokProfileStats.Count found) {
+        boolean capped=found.capped() || found.value()>=TikTokWorksCounter.LIMIT;
+        long effective=Math.min(TikTokWorksCounter.LIMIT,found.value());
+        if(!found.capped())profile.put("works_count_actual",Long.toString(found.value()));
+        profile.put("works_count",Long.toString(effective));profile.put("works_count_source",found.source());
+        profile.put("works_count_exact",!capped);profile.put("works_count_capped",capped);
+        profile.put("works_count_limit",TikTokWorksCounter.LIMIT);profile.put("works_count_checked_at",java.time.Instant.now().toString());
+        worksCounts.put(username,new TikTokProfileStats.Count(effective,found.source(),capped));
+        TikTokProgress.reportImportant("已确认账号 "+username+" 作品采集目标="+effective+(capped?"（超过100条，统一按101条处理）":"")+"，来源="+found.source());
     }
 
     /** A profile may remember its Reposts tab. Never interpret that grid as authored works. */
@@ -210,23 +256,38 @@ public class TikTokCrawler implements AutoCloseable {
         boolean six = options.contains("前六条");
         long works = Long.parseLong(String.valueOf(profile.getOrDefault("works_count", "-1")));
         int target = six ? (works >= 0 ? (int) Math.min(6, works) : 6)
-                : works >= 0 ? (int) Math.min(Integer.MAX_VALUE, works) : Integer.MAX_VALUE;
+                : works >= 0 ? (int) Math.min(TikTokWorksCounter.LIMIT, works) : TikTokWorksCounter.LIMIT;
         Map<String, Video> saved = new LinkedHashMap<>();
         for (Video video : previous) saved.put(video.getUid(), video);
         if (target == 0) return new Result(List.of(), true, "TikTok 账号 "+TikTokIdentity.username(username)+" 无公开作品，作品数量为 0，任务已完成");
-        if (enough(previous, options, target)) return new Result(List.of(), true, "已达到目标条数");
+        if (enough(previous, options, target)) {
+            if(!six && works<0)saveWorksCount(username,profile,new TikTokProfileStats.Count(TikTokWorksCounter.LIMIT,"collected_limit",true));
+            return new Result(List.of(), true, "已达到目标条数");
+        }
         if (page().has("This account is private", "此账号为私密账号", "这是私密账号")) {
             throw new IllegalStateException("TikTok 账号为私密账号，无法读取作品");
         }
         openFirstVideo();
         Set<String> visited = new HashSet<>();
         List<Map<String, Object>> collected = new ArrayList<>();
-        int batchMax = Integer.parseInt(AndroidCollector.setting("TIKTOK_BATCH_MAX_VIDEOS", "10"));
+        int configuredBatch = Integer.parseInt(AndroidCollector.setting("TIKTOK_BATCH_MAX_VIDEOS", "0"));
+        int batchMax = configuredBatch>0?configuredBatch:Integer.MAX_VALUE;
         int accountMinutes = Integer.parseInt(AndroidCollector.setting("TIKTOK_ACCOUNT_SESSION_MINUTES", "0"));
         long deadline = accountMinutes <= 0 ? Long.MAX_VALUE : System.nanoTime() + Duration.ofMinutes(accountMinutes).toNanos();
-        for (int scanned = 0; scanned < Math.max(30, saved.size() + batchMax * 4) && collected.size() < batchMax && System.nanoTime() < deadline; scanned++) {
+        for (long scanned = 0; scanned < Math.max(30L, saved.size() + (long)(target==Integer.MAX_VALUE?batchMax:target)*4) && collected.size() < batchMax && System.nanoTime() < deadline; scanned++) {
             TikTokUi ui = await(p -> !p.byId("dro", "like_count", "cn1", "comment_count").isBlank()
-                    || p.nodes().stream().anyMatch(n -> !TikTokUi.videoId(TikTokUi.label(n)).isEmpty()), "作品数据加载");
+                    || p.nodes().stream().anyMatch(n -> !TikTokUi.videoId(TikTokUi.label(n)).isEmpty())
+                    || confirmedProfile(p,username) && ownPostsSelected(p), "作品数据加载");
+            if(confirmedProfile(ui,username) && ownPostsSelected(ui)) {
+                worksCounts.remove(username);worksCountLookups.remove(username);
+                Map<String,Object> refreshed=saveProfile(username,ui);
+                try{profile.putAll(refreshed);}catch(UnsupportedOperationException ignored){ }
+                storage.saveAccount(serial,username,refreshed);
+                long confirmed=Long.parseLong(refreshed.get("works_count").toString());
+                int confirmedTarget=confirmed<0?(six?6:TikTokWorksCounter.LIMIT):(int)Math.min(six?6:TikTokWorksCounter.LIMIT,confirmed);
+                boolean complete=enough(storage.videos(username),options,confirmedTarget);
+                return new Result(collected,complete,complete?"已返回目标主页并核验作品总数，目标作品已采集完成":"已返回目标主页，但尚未核验全部作品已完成");
+            }
             String rawId = currentVideoId(username);
             if (!visited.add(rawId)) break;
             String key = TikTokIdentity.videoKey(rawId);
@@ -269,7 +330,10 @@ public class TikTokCrawler implements AutoCloseable {
             if (progress) collected.add(video);
             List<Video> current = storage.videos(username);
             saved.clear(); for (Video row : current) saved.put(row.getUid(), row);
-            if (enough(current, options, target)) return new Result(collected, true, "目标作品已处理；评论按每个视频本次实际结果保存，不再补采");
+            if (enough(current, options, target)) {
+                if(!six && works<0)saveWorksCount(username,profile,new TikTokProfileStats.Count(TikTokWorksCounter.LIMIT,"collected_limit",true));
+                return new Result(collected, true, "目标作品已处理；评论按每个视频本次实际结果保存，不再补采");
+            }
             // 前六条中评论未完成也只能补采这六条，不能继续进入第七条或推荐流。
             if (six && visited.size() >= target) break;
             if (options.contains("评论") && device instanceof TikTokDevice.Adb
@@ -394,6 +458,9 @@ public class TikTokCrawler implements AutoCloseable {
                 while (comments.size() < limit && System.nanoTime() < deadline && stalls < 8) {
                     TikTokUi ui = page();
                     if (!commentPanel(ui)) throw new IllegalStateException("已离开评论区");
+                    if (commentsDisabled(ui)) {
+                        complete=true; reason="comments_disabled"; video.put("comments_disabled",true); break;
+                    }
                     List<Map<String, Object>> visible = parseComments(ui);
                     if (visible.isEmpty() && !commentsEnd(ui)) {
                         if (System.nanoTime()-lastRowsAt > Duration.ofSeconds(60).toNanos()) throw new IllegalStateException("评论内容持续加载中");
@@ -595,7 +662,14 @@ public class TikTokCrawler implements AutoCloseable {
     }
 
     private static boolean commentsEnd(TikTokUi ui) {
-        return ui.has("No more comments", "没有更多评论", "暂时没有更多了", "No comments yet", "Be the first to comment", "暂无评论", "还没有评论");
+        return commentsDisabled(ui) || ui.has("No more comments", "没有更多评论", "暂时没有更多了", "No comments yet", "Be the first to comment", "暂无评论", "还没有评论");
+    }
+
+    private static boolean commentsDisabled(TikTokUi ui) {
+        return ui.nodes().stream().filter(n -> !id(n,"desc","video_desc","description","d0g","comment_text","comment_content"))
+                .map(TikTokUi::label).map(value -> value.replaceAll("\\s+"," ").replaceAll("[.!。！]+$","").trim())
+                .anyMatch(value -> Set.of("this creator turned off comments","comments are turned off","comments are disabled",
+                        "作者已关闭评论","该作者已关闭评论","该用户已关闭评论","评论已关闭").contains(value.toLowerCase(Locale.ROOT)));
     }
 
     private void awaitCommentsContent() throws Exception {
@@ -615,7 +689,7 @@ public class TikTokCrawler implements AutoCloseable {
     private static boolean commentPanel(TikTokUi ui) {
         return ui.nodes().stream().anyMatch(n -> id(n, "n6r") || text(n, "Reply", "回复", "Comments", "评论"))
                 || !parseComments(ui).isEmpty()
-                || ui.has("No comments yet", "Be the first to comment", "暂无评论", "还没有评论", "No more comments", "没有更多评论", "暂时没有更多了");
+                || commentsEnd(ui);
     }
 
     private void openFirstVideo() throws Exception {

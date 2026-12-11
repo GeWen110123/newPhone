@@ -159,6 +159,10 @@ public final class TikTokUi {
         if (works < 0 && !otherTabSelected && has("No videos yet", "No posts yet", "暂无作品", "还没有发布作品")) works = 0;
         info.put("works_count", Long.toString(works));
         info.put("works_count_source", works < 0 ? "not_displayed" : works == 0 ? "empty_posts_or_counter" : "page_counter");
+        boolean rounded=nodes.stream().anyMatch(n -> label(n).matches("(?i)^(?:[0-9.,]+[KMB万亿]\\s*(?:Posts?|Videos?|作品|视频)|(?:Posts?|Videos?|作品|视频)\\s*[0-9.,]+[KMB万亿])$")
+                || hasLabel(n,"Posts","Videos","作品","视频") && n.getPreviousSibling() instanceof Element previous
+                && label(previous).matches("(?i)^[0-9.,]+[KMB万亿]$"));
+        info.put("works_count_exact",works>=0 && !rounded);
         String bio = byId("bio", "signature", "profile_bio");
         if (bio.isBlank()) {
             int countersBottom = nodes.stream().filter(n -> hasLabel(n, "Likes", "Like", "获赞"))
