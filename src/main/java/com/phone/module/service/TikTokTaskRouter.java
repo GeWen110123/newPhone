@@ -53,12 +53,13 @@ public class TikTokTaskRouter {
     @Before("execution(* com.phone.module.controller.VideoTagsController.add(..)) && args(task)")
     public void namespaceNewTask(VideoTags task) {
         if (!DeviceProfiles.isTikTok(task.getDevId())) return;
-        if (task.getDouyinId() != null && !task.getDouyinId().isBlank()) task.setDouyinId(namespace(task.getDouyinId()));
-        else if (task.getUserId() != null && !task.getUserId().isBlank()) task.setUserId(namespace(task.getUserId()));
+        boolean location=task.getTags()!=null && task.getTags().contains("地址");
+        if (task.getDouyinId() != null && !task.getDouyinId().isBlank()) task.setDouyinId(namespace(task.getDouyinId(),location));
+        else if (task.getUserId() != null && !task.getUserId().isBlank()) task.setUserId(namespace(task.getUserId(),location));
     }
 
-    private static String namespace(String input) {
+    private static String namespace(String input,boolean location) {
         return Stream.of(input.split(",")).map(String::trim).filter(s -> !s.isBlank())
-                .map(TikTokIdentity::accountKey).distinct().collect(Collectors.joining(","));
+                .map(value->location?TikTokLocationIdentity.key(value):TikTokIdentity.accountKey(value)).distinct().collect(Collectors.joining(","));
     }
 }

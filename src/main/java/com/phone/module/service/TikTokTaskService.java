@@ -29,7 +29,10 @@ public class TikTokTaskService {
     public TikTokCrawler.Result crawl(String serial, String username, String options) throws Exception {
         if (!DeviceProfiles.isTikTok(serial)) throw new IllegalArgumentException("当前设备未配置为 TikTok");
         String tags = options == null || options.isBlank() ? "基本信息" : options;
-        if (tags.contains("地址") || tags.contains("附近") || tags.contains("综合视频") || tags.contains("粉丝") || tags.contains("关注")) {
+        if(tags.contains("地址")) {
+            try(TikTokCrawler crawler=open(serial)){return crawler.location(username,tags,storage);}
+        }
+        if (tags.contains("附近") || tags.contains("综合视频") || tags.contains("粉丝") || tags.contains("关注")) {
             throw new IllegalArgumentException("TikTok 当前支持账号基本信息、作品及评论任务；此任务类型尚未适配: " + tags);
         }
         String user = TikTokIdentity.username(username);
@@ -53,10 +56,10 @@ public class TikTokTaskService {
                  long now = System.currentTimeMillis();
                  if (!update.immediate() && now - lastProgress.get() < 30000) return;
                  lastProgress.set(now);
-                 RunLog entry = new RunLog(); entry.setDevId(serial); entry.setDouyinId(TikTokIdentity.accountKey(username));
+                 RunLog entry = new RunLog(); entry.setDevId(serial); entry.setDouyinId(targetKey(username,task.getTags()));
                  entry.setType("TikTok采集进度"); entry.setRuningDetail("task=" + task.getId() + " " + update.detail()); logs.insertRunLog(entry);
              })) {
-            log.setDouyinId(TikTokIdentity.accountKey(username));
+            log.setDouyinId(targetKey(username,task.getTags()));
             TikTokCrawler.Result result = crawl(serial, username, task.getTags());
             task.setStatus(result.complete() ? "2" : "3");
             log.setRuningDetail(result.message());
@@ -76,6 +79,8 @@ public class TikTokTaskService {
             }
         }
     }
+
+    private static String targetKey(String target,String options){return options!=null && options.contains("地址")?TikTokLocationIdentity.key(target):TikTokIdentity.accountKey(target);}
 
     public void account(String serial, String username) {
         String key = DeviceLeaseService.key(serial);

@@ -30,6 +30,9 @@ final class TikTokLocalStore implements AutoCloseable {
         jdbc.execute("create table video(id bigint auto_increment primary key,uid varchar(100),address varchar(255),"
                 + "douyin_id varchar(100),content text,video_index bigint,dev_id varchar(100),create_time timestamp,"
                 + "video_path varchar(1000),image_path varchar(1000),json_string text,json_path varchar(1000))");
+        jdbc.execute("create table address_video(uid varchar(100),address varchar(255),video_index bigint,dev_id varchar(100),douyin_id varchar(100),"
+                +"create_time timestamp,content text,video_path varchar(1000),image_path varchar(1000),json_string text,json_path varchar(1000),"
+                +"follow_count bigint,fans_count bigint,likes_count bigint,ip_address varchar(255),primary key(uid,address))");
         jdbc.execute("create table comment(id bigint auto_increment primary key,uid varchar(100),user_douyin varchar(100),"
                 + "user_uid varchar(100),nickname varchar(255),gender varchar(20),age varchar(20),real_name varchar(255),"
                 + "signature text,fans_count varchar(100),follow_count varchar(100),likes_count varchar(100),works_count varchar(100),"
@@ -38,7 +41,7 @@ final class TikTokLocalStore implements AutoCloseable {
         Configuration config = new Configuration(new Environment("local-tiktok", new JdbcTransactionFactory(), database));
         config.setLocalCacheScope(LocalCacheScope.STATEMENT);
         config.getTypeAliasRegistry().registerAliases("com.phone.module.domain");
-        for (String name : List.of("AccountMapper", "VideoMapper", "CommentMapper")) {
+        for (String name : List.of("AccountMapper", "VideoMapper", "CommentMapper","AddressVideoMapper")) {
             String resource = "/mapper/module/" + name + ".xml";
             try (var stream = getClass().getResourceAsStream(resource)) {
                 new XMLMapperBuilder(stream, config, resource, config.getSqlFragments()).parse();
@@ -52,6 +55,9 @@ final class TikTokLocalStore implements AutoCloseable {
         var comments = new CommentServiceImpl();
         ReflectionTestUtils.setField(comments, "commentMapper", session.getMapper(CommentMapper.class));
         storage = new TikTokStorageService(accounts, videos, new CommentArchiveService(database, comments));
+        var addressVideos=new AddressVideoServiceImpl();
+        ReflectionTestUtils.setField(addressVideos,"addressVideoMapper",session.getMapper(AddressVideoMapper.class));
+        storage.setAddressVideoService(addressVideos);
     }
 
     public void close() { session.close(); }
