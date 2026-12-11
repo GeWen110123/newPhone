@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Exact profile-grid counting. An incomplete or ambiguous grid never becomes a total. */
 final class TikTokWorksCounter {
+    static final int LIMIT=80;
     private TikTokWorksCounter() { }
     static Optional<TikTokProfileStats.Count> count(TikTokDevice device,String username,TikTokUi initial,
                                                    Predicate<Element> cover) throws Exception {
@@ -18,6 +19,7 @@ final class TikTokWorksCounter {
         if(first.covers()==0)return Optional.empty();
         Set<Long> positions=new HashSet<>(first.positions());
         boolean indexed=first.indexed();int moved=0,stopped=0;
+        if(indexed && positions.size()>=LIMIT)return Optional.of(new TikTokProfileStats.Count(LIMIT,"adb_grid_limit",true));
         try {
             for(int attempts=0;attempts<100 && System.nanoTime()<deadline;attempts++) {
                 Boolean scrolled=device.scrollProfileGrid(true);
@@ -28,6 +30,7 @@ final class TikTokWorksCounter {
                 if(!ui.username().isBlank() && !username.equalsIgnoreCase(ui.username()))return Optional.empty();
                 Snapshot after=snapshot(ui,cover,device.height());
                 indexed &= after.indexed();positions.addAll(after.positions());
+                if(indexed && positions.size()>=LIMIT)return Optional.of(new TikTokProfileStats.Count(LIMIT,"adb_grid_limit",true));
                 stopped=!scrolled && !after.loading() && current.fingerprint().equals(after.fingerprint())?stopped+1:0;
                 current=after;
                 if(stopped>=2) {

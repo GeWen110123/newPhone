@@ -7,7 +7,9 @@ import java.util.regex.*;
 
 /** Read only the requested publisher's exact counter, never recommendations. */
 final class TikTokProfileStats {
-    record Count(long value,String source) { }
+    record Count(long value,String source,boolean capped) {
+        Count(long value,String source){this(value,source,false);}
+    }
     static Optional<Count> parse(String html,String username) {
         String expected=TikTokIdentity.username(username);
         Matcher scripts=Pattern.compile("(?is)<script\\b([^>]*)>(.*?)</script\\s*>").matcher(html);

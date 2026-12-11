@@ -43,6 +43,12 @@ class TikTokWorksCountTest {
         var loading=new Grid(false,List.of(new int[]{0,1}));loading.loading=true;
         assertTrue(count(loading).isEmpty());
     }
+    @Test void stopsAtEightyDistinctSlotsAndRestoresWithoutTraversingTheRemainingPages() throws Exception {
+        var pages=new ArrayList<int[]>();for(int i=0;i<60;i++)pages.add(new int[]{i*2,i*2+1,i*2+2});
+        var device=new Grid(true,pages);var result=count(device).orElseThrow();
+        assertEquals(80,result.value());assertTrue(result.capped());assertEquals("adb_grid_limit",result.source());
+        assertTrue(device.forwardCalls<pages.size()-1);assertEquals(0,device.page);
+    }
     static Optional<TikTokProfileStats.Count> count(Grid device) throws Exception{return TikTokWorksCounter.count(device,"same.user",new TikTokUi(device.source()),n->n.getAttribute("resource-id").endsWith("/cover"));}
     static class Grid implements TikTokDevice {
         boolean indexed,loading;List<int[]> pages;int page,forwardCalls,backwardCalls;

@@ -158,6 +158,28 @@ class TikTokCrawlerTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints={80,81,500})
+    void exactWebTotalsAtOrAboveEightyUseTheRequestedAcquisitionLimit(int actual) throws Exception {
+        var device=new FixtureDevice(){@Override public String profileHtml(String username){return TikTokWorksCountTest.html(username,"\"stats\":{\"videoCount\":"+actual+"}");}};
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var profile=crawler.account("same.user");assertEquals("80",profile.get("works_count"));assertEquals(true,profile.get("works_count_capped"));
+            assertEquals(Integer.toString(actual),profile.get("works_count_actual"));assertEquals(80,profile.get("works_count_limit"));
+        }
+    }
+
+    @Test void anExistingEightyCompletedPostsEndTheTaskEvenWithAnOldUnknownOrLargerTotal() throws Exception {
+        var device=new FixtureDevice();device.stage="profile";var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
+        for(int i=0;i<80;i++){var row=new Video();row.setUid("tiktok:"+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
+        when(storage.videos("same.user")).thenReturn(saved);
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var unknown=new LinkedHashMap<String,Object>();unknown.put("works_count","-1");
+            assertTrue(crawler.videos("same.user","评论",unknown,storage).complete());assertEquals("80",unknown.get("works_count"));
+            assertTrue(crawler.videos("same.user","评论",Map.of("works_count","500"),storage).complete());
+            assertTrue(device.commands.isEmpty());
+        }
+    }
+
     @Test void zeroCommentVideoIgnoresOldCheckpointAndWritesOnlyFinalResult() throws Exception {
         var device = new FixtureDevice(); device.stage = "profile";
         TikTokStorageService storage = mock(TikTokStorageService.class);
@@ -256,6 +278,31 @@ class TikTokCrawlerTest {
         try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
             assertEquals("same.user", crawler.account("same.user").get("id"));
             assertTrue(device.commands.contains(List.of("input", "tap", "194", "144")));
+        }
+    }
+
+    @Test void retriesTheExactUserWhenSearchResultsReflowAfterTheFirstTap() throws Exception {
+        var device=new FixtureDevice(){
+            @Override public String source(){
+                if(!Set.of("stale","fresh","freshUsers").contains(stage))return super.source();
+                boolean users=!stage.equals("fresh");int y=stage.equals("stale")?200:300;
+                return "<hierarchy><n class='android.widget.EditText' text='same.user' bounds='[80,40][700,120]'/>"
+                        +"<n text='Users' selected='"+users+"' bounds='[134,114][254,174]'/>"
+                        +"<n resource-id='app:id/spw' text='same.user' bounds='[100,"+y+"][300,"+(y+40)+"]'/></hierarchy>";
+            }
+            @Override public String shell(String... args){
+                String result=super.shell(args);
+                if(List.of(args).equals(List.of("input","keyevent","66")))stage="stale";
+                if(List.of(args).equals(List.of("input","tap","200","220")))stage="fresh";
+                if(List.of(args).equals(List.of("input","tap","194","144")))stage="freshUsers";
+                if(List.of(args).equals(List.of("input","tap","200","320")))stage="profile";
+                return result;
+            }
+        };
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            assertEquals("same.user",crawler.account("same.user").get("id"));
+            assertTrue(device.commands.contains(List.of("input","tap","200","220")));
+            assertTrue(device.commands.contains(List.of("input","tap","200","320")));
         }
     }
 
