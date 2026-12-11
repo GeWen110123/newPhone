@@ -367,6 +367,44 @@ class TikTokCrawlerTest {
         }
     }
 
+    @Test void aNonScrollableViewportDoesNotClaimAllBadgeCommentsWereCollected() throws Exception {
+        var device=new FixtureDevice() {
+            @Override public String source() {
+                String xml=super.source();
+                return commentPanel?xml.replace("</hierarchy>","<n resource-id='app:id/n6r' can-scroll-forward='false'/></hierarchy>"):xml;
+            }
+        };
+        device.stage="profile";device.partialComments=true;
+        var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        saved.setJsonString("{\"comment_collection_finished\":true}");
+        when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","1"),storage);
+            assertTrue(result.complete(),"A single finished pass still completes the requested video");
+            assertEquals(false,result.videos().get(0).get("comments_complete"));
+            assertEquals("stalled",result.videos().get(0).get("comments_end_reason"));
+        }
+    }
+
+    @Test void closesPersistentSendToSheetWithItsOwnCloseButtonBeforeReadingVideo() throws Exception {
+        var device=new ShortLinkDevice() {
+            @Override public String source(){return sharing?super.source().replace("</hierarchy>","<n resource-id='app:id/hsg' clickable='true' bounds='[800,600][900,700]'/></hierarchy>"):super.source();}
+            @Override public String shell(String... args){
+                if(List.of(args).equals(List.of("input","keyevent","4")))fail("Back could leave the video after the sheet dismisses");
+                String result=super.shell(args);
+                if(List.of(args).equals(List.of("input","tap","450","800")))sharing=true;
+                if(List.of(args).equals(List.of("input","tap","850","650")))sharing=false;
+                return result;
+            }
+        };
+        device.stage="profile";var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            assertTrue(crawler.videos("same.user","前六条",Map.of("works_count","1"),storage).complete());
+            assertFalse(device.sharing);assertTrue(device.commands.contains(List.of("input","tap","850","650")));
+        }
+    }
+
     private static class ShortLinkDevice extends FixtureDevice {
         boolean sharing,copied,networkFailure;
         String resolvedInput,canonical="https://www.tiktok.com/@same.user/video/1234567890123456789";

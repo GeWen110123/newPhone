@@ -21,6 +21,8 @@ interface TikTokDevice extends AutoCloseable {
     String shell(String... arguments);
     byte[] screenshot();
     default String resolveShareLink(String text) throws Exception { throw new UnsupportedOperationException("设备传输未实现分享链接解析"); }
+    default String holdSeekStart() throws Exception { return null; }
+    default void releaseSeek() throws Exception { }
     int width();
     int height();
     default void resetUi() { }
@@ -119,6 +121,16 @@ interface TikTokDevice extends AutoCloseable {
             uiInput.write("RESOLVE_LINK:"+Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8))+"\n");uiInput.flush();
             String answer=response("TIKTOK_LINK:",35);
             return new String(Base64.getDecoder().decode(answer.substring(12)),StandardCharsets.UTF_8);
+        }
+        @Override public synchronized String holdSeekStart() throws Exception {
+            if(uiProcess==null || !uiProcess.isAlive())startUi();
+            uiInput.write("SEEK_HOLD\n");uiInput.flush();
+            String result=response("TIKTOK_SEEK_HELD:");
+            return new String(Base64.getDecoder().decode(result.substring(17)),StandardCharsets.UTF_8);
+        }
+        @Override public synchronized void releaseSeek() throws Exception {
+            if(uiProcess==null || !uiProcess.isAlive())return;
+            uiInput.write("SEEK_RELEASE\n");uiInput.flush();response("TIKTOK_SEEK_RELEASED");
         }
         String resolveShareLinkStandalone(String text) throws Exception {
             String result=shell("env","CLASSPATH=/data/local/tmp/phone-tiktok-ui-v1.jar","app_process","/system/bin",

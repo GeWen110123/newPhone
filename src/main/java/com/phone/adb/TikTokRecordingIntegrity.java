@@ -11,7 +11,7 @@ public final class TikTokRecordingIntegrity {
         try {
             var info = JSON.parseObject(video.getJsonString());
             if (info == null || !info.getBooleanValue("recording_complete") || video.getVideoPath() == null) return false;
-            int seconds = info.getIntValue("recording_duration_seconds");
+            int seconds = info.containsKey("recording_target_seconds")?info.getIntValue("recording_target_seconds"):info.getIntValue("recording_duration_seconds");
             if (seconds <= 0) return false;
             Path root = Path.of(DouyinPathUtils.root()).toAbsolutePath().normalize();
             String web = video.getVideoPath();

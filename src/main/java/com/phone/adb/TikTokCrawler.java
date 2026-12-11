@@ -270,8 +270,13 @@ public class TikTokCrawler implements AutoCloseable {
             if (enough(current, options, target)) return new Result(collected, true, "目标作品已处理；评论按每个视频本次实际结果保存，不再补采");
             // 前六条中评论未完成也只能补采这六条，不能继续进入第七条或推荐流。
             if (six && visited.size() >= target) break;
-            if (options.contains("评论") && device instanceof TikTokDevice.Adb) restartAtNextVideo(username, visited.size());
-            else next();
+            if (options.contains("评论") && device instanceof TikTokDevice.Adb
+                    && (Boolean.TRUE.equals(video.get("requires_device_reset")) || commentMemoryExceeded()))
+                restartAtNextVideo(username, visited.size());
+            else {
+                TikTokProgress.reportImportant("视频 "+rawId+" 本次结果已保存，正在切换下一条作品");
+                next();
+            }
         }
         return new Result(collected, false, "本轮已保存 " + collected.size() + " 条，尚未确认全部完成");
     }
@@ -317,6 +322,7 @@ public class TikTokCrawler implements AutoCloseable {
             if (link.isBlank() || link.equals(previousClipboard)) {
                 throw new IllegalStateException("复制链接未确认更新，停止以避免沿用上一条视频 ID");
             }
+            closeSharePanel();
             String canonical;
             try {
                 canonical = TikTokUi.videoId(link).isEmpty() ? device.resolveShareLink(link) : link;
@@ -329,10 +335,23 @@ public class TikTokCrawler implements AutoCloseable {
             requireVideoOwner(canonical, expectedAuthor);
             return id;
         } finally {
-            // 分享面板某些版本不会自动关闭。
-            if (page().has("Copy link", "复制链接")) back();
+            closeSharePanel();
         }
     }
+
+    private void closeSharePanel() throws Exception {
+        TikTokUi ui=page();
+        if(sharePanel(ui)) {pause(300);ui=page();}
+        if(sharePanel(ui)) {
+            Element close=ui.nodes().stream().filter(n->"true".equals(n.getAttribute("clickable"))
+                    && bounds(n)[0]>width*4/5 && (id(n,"hsg","share_close","close_btn") || text(n,"Close","关闭")))
+                    .findFirst().orElseThrow(()->new IllegalStateException("未识别 TikTok 分享面板关闭按钮，停止以免误操作"));
+            tap(close);
+        }
+        await(TikTokUi::videoPage,"关闭分享面板并返回当前视频",10000);
+    }
+
+    private static boolean sharePanel(TikTokUi ui) {return ui.has("Copy link","复制链接","Send to","发送给");}
 
     static void requireVideoOwner(String link, String username) {
         Matcher owner = Pattern.compile("/@([A-Za-z0-9_.]+)/(?:(?:video)|(?:photo))/").matcher(link);
@@ -415,7 +434,9 @@ public class TikTokCrawler implements AutoCloseable {
                     lastViewport=viewport;
                     if (expandReply(page(),expanded)) { pause(350); continue; }
                     boolean atEnd=ui.nodes().stream().anyMatch(n->id(n,"n6r")&&"false".equals(n.getAttribute("can-scroll-forward")));
-                    if (stalls>=3 && atEnd && !visible.isEmpty()) { complete=true; reason="accessibility_visible_end"; break; }
+                    if (stalls>=3 && atEnd && !visible.isEmpty() && (expected<0 || comments.size()>=expected)) {
+                        complete=true; reason="accessibility_visible_end"; break;
+                    }
                     shell("input","swipe",Integer.toString(width/2),Integer.toString(height*88/100),Integer.toString(width/2),Integer.toString(height*42/100),"750");
                     pause(500);
                 }
@@ -440,7 +461,7 @@ public class TikTokCrawler implements AutoCloseable {
             video.put("comment_collection_finished",true);
             commentMetadata(video,resultFile,comments,complete,reason,limit,profilesEnabled);
             System.out.printf("[tiktok-comments-finished] video=%s captured=%d complete=%s reason=%s%n",rawId,comments.size(),complete,reason);
-            TikTokProgress.report("视频 "+rawId+"：本次评论采集结束，共 "+comments.size()+" 条，原因="+reason+"；后续不再补采此视频");
+            TikTokProgress.reportImportant("视频 "+rawId+"：本次评论采集结束，共 "+comments.size()+" 条，原因="+reason+"；后续不再补采此视频");
         }
     }
 
@@ -606,6 +627,7 @@ public class TikTokCrawler implements AutoCloseable {
 
     private void restartAtNextVideo(String username,int processed) throws Exception {
         System.out.printf("[tiktok-memory] recycling between videos; processed=%d; no completed comment pass will reopen%n",processed);
+        TikTokProgress.reportImportant("前 "+processed+" 条视频已保存，因内存保护或页面异常重启 TikTok；正在定位下一条，已结束视频的评论不会补采");
         device.resetUi();
         shell("am","force-stop",DeviceProfiles.appPackage(serial));
         device.activate(DeviceProfiles.appPackage(serial)); pause(30000);

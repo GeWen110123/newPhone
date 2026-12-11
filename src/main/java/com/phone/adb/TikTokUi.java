@@ -204,10 +204,24 @@ public final class TikTokUi {
     }
 
     public int durationSeconds() {
+        int direct=clockSeconds(byId("r70","total_time","total_duration","video_duration"));
+        if(direct>0)return direct;
         for (Element node : nodes) {
-            Matcher match = Pattern.compile("(?:\\d{1,2}:\\d{2})\\s*/\\s*(\\d{1,2}):(\\d{2})").matcher(label(node));
-            if (match.find()) return Integer.parseInt(match.group(1)) * 60 + Integer.parseInt(match.group(2));
+            Matcher match = Pattern.compile("(?:\\d{1,2}:)?\\d{1,2}:\\d{2}\\s*/\\s*((?:\\d{1,2}:)?\\d{1,2}:\\d{2})").matcher(label(node));
+            if (match.find()) return clockSeconds(match.group(1));
         }
         return -1;
+    }
+
+    private static int clockSeconds(String text) {
+        if(!text.matches("(?:\\d{1,2}:)?\\d{1,2}:\\d{2}"))return -1;
+        int seconds=0;for(String part:text.split(":"))seconds=seconds*60+Integer.parseInt(part);
+        return seconds;
+    }
+
+    public boolean videoPage() {
+        return !has("Copy link","复制链接","Send to","发送给") && nodes.stream().anyMatch(n->
+                n.getAttribute("resource-id").matches(".*:id/(?:long_press_layout|cn1|comment_count)$")
+                        || !videoId(label(n)).isEmpty());
     }
 }

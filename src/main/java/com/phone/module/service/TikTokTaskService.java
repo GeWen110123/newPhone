@@ -49,12 +49,12 @@ public class TikTokTaskService {
         log.setDevId(serial); log.setDouyinId(username); log.setType("TikTok采集");
         java.util.concurrent.atomic.AtomicLong lastProgress = new java.util.concurrent.atomic.AtomicLong();
         try (AutoCloseable lease = leases.keepAlive(lockKey, token);
-             AutoCloseable progressScope = TikTokProgress.listen(detail -> {
+             AutoCloseable progressScope = TikTokProgress.listen(update -> {
                  long now = System.currentTimeMillis();
-                 if (now - lastProgress.get() < 30000) return;
+                 if (!update.immediate() && now - lastProgress.get() < 30000) return;
                  lastProgress.set(now);
-                 RunLog update = new RunLog(); update.setDevId(serial); update.setDouyinId(TikTokIdentity.accountKey(username));
-                 update.setType("TikTok采集进度"); update.setRuningDetail("task=" + task.getId() + " " + detail); logs.insertRunLog(update);
+                 RunLog entry = new RunLog(); entry.setDevId(serial); entry.setDouyinId(TikTokIdentity.accountKey(username));
+                 entry.setType("TikTok采集进度"); entry.setRuningDetail("task=" + task.getId() + " " + update.detail()); logs.insertRunLog(entry);
              })) {
             log.setDouyinId(TikTokIdentity.accountKey(username));
             TikTokCrawler.Result result = crawl(serial, username, task.getTags());

@@ -1,15 +1,13 @@
 package com.phone.adb;
 
-import org.w3c.dom.Element;
 import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
 import java.awt.image.BufferedImage;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.*;
 
-/** TikTok-only recording policy matching Douyin: 30s chunks, 20Mbps ADB transport, 30s fallback. */
+/** TikTok timeline capture: 30s chunks, 20Mbps ADB transport, measured file duration. */
 final class TikTokRecorder {
     private final TikTokDevice device;
     private final String serial;
@@ -17,25 +15,22 @@ final class TikTokRecorder {
     TikTokRecorder(TikTokDevice device, String serial, Path output) { this.device = device; this.serial = serial; this.output = output; }
 
     void record(Map<String, Object> metadata, String id) throws Exception {
-        TikTokUi ui = new TikTokUi(device.source());
-        int duration = ui.durationSeconds();
-        if (duration <= 0) {
-            tap(device.width() / 2, device.height() / 2);
-            Thread.sleep(400); ui = new TikTokUi(device.source()); duration = ui.durationSeconds();
-        }
-        Optional<Element> seek = ui.nodes().stream().filter(n -> n.getAttribute("class").contains("SeekBar")
-                && bounds(n)[1] > device.height() / 2).findFirst();
-        if (seek.isPresent()) {
-            int[] b = bounds(seek.get());
-            tap(b[0] + 2, (b[1] + b[3]) / 2);
-        }
+        var playback=new TikTokPlayback(device);
+        var prepared=playback.prepare();
+        if(prepared.held())device.releaseSeek();
+        int duration=prepared.durationSeconds();
         boolean known = duration > 0;
-        int seconds = known ? Math.min(900, duration) : 30;
+        int buffer=known?1:0;
+        int seconds = known ? Math.min(900, duration+buffer) : 30;
         metadata.put("duration_known", known);
-        metadata.put("recording_duration_seconds", seconds);
-        metadata.put("recording_policy", known ? "page_duration" : "douyin_30_second_fallback");
-        metadata.put("recording_truncated", known && duration > 900);
-        metadata.put("recording_from_start_confirmed", seek.isPresent());
+        metadata.put("recording_target_seconds", seconds);
+        metadata.put("page_duration_seconds",known?duration:-1);
+        metadata.put("recording_start_buffer_seconds",buffer);
+        metadata.put("recording_capture_mode","full_loop");
+        metadata.put("recording_policy", known ? "tiktok_timeline_with_start_buffer" : "douyin_30_second_fallback");
+        metadata.put("recording_truncated", known && duration+buffer > 900);
+        metadata.put("recording_seek_start_confirmed",prepared.fromStart());
+        metadata.put("recording_from_start_confirmed",false);
         Path directory=TikTokPaths.videoDirectory(output,metadata.get("author").toString());
         String stamp = String.format("video_%03d_%d",((Number)metadata.get("video_index")).intValue(),System.currentTimeMillis());
         var recorder = new AdbVideoRecorder(AndroidCollector.current().adbPrefix(), 15, 45);
@@ -44,8 +39,7 @@ final class TikTokRecorder {
             int length = Math.min(30, seconds - offset);
             Path file = directory.resolve(stamp + String.format("_part%02d.mp4",part+1));
             for (int retry = 0; ; retry++) {
-                ensurePlaying();
-                recorder.recordSegment(serial, length, file);
+                ensurePlaying();recorder.recordSegment(serial, length, file);
                 RecordingIntegrity.verify(file, length);
                 if (!RecordingMotion.isFrozen(file, length)) break;
                 if (retry >= 2) throw new IllegalStateException("TikTok 录屏持续为静止画面，未标记完成: " + id);
@@ -64,12 +58,14 @@ final class TikTokRecorder {
                 if (!process.waitFor(120, TimeUnit.SECONDS) || process.exitValue() != 0) throw new IllegalStateException("TikTok 录屏合并失败");
             } finally { if (process.isAlive()) process.destroyForcibly(); }
         }
-        RecordingIntegrity.verify(result, seconds);
+        double actual=RecordingIntegrity.verify(result, seconds);
+        metadata.put("recording_duration_seconds",actual);
+        metadata.put("recording_actual_seconds",actual);
         metadata.put("recording_motion_verified", true);
         metadata.put("recording_complete", true);
         metadata.put("video_path", DouyinPathUtils.webPath(result.toString()));
-        System.out.printf("[tiktok-recording] id=%s seconds=%d durationKnown=%s motionVerified=true file=%s%n", id, seconds, known, result);
-        TikTokProgress.report("视频 " + id + "：录屏已保存 " + seconds + " 秒，时长来源=" + (known ? "页面" : "抖音同口径30秒兜底") + "，动态画面校验通过");
+        System.out.printf("[tiktok-recording] id=%s target=%d actual=%.3f pageDuration=%d durationKnown=%s motionVerified=true file=%s%n", id, seconds,actual,duration,known,result);
+        TikTokProgress.reportImportant("视频 " + id + "：录屏文件实测 " + String.format(Locale.ROOT,"%.3f",actual) + " 秒，录制目标="+seconds+" 秒，页面总时长="+(known?duration+" 秒":"未显示，使用30秒兜底")+"，动态画面校验通过");
     }
 
     private void ensurePlaying() throws Exception {
@@ -89,8 +85,4 @@ final class TikTokRecorder {
         return image.getSubimage(0, top, image.getWidth(), Math.min(height, image.getHeight() - top));
     }
     private void tap(int x, int y) { device.shell("input", "tap", "" + x, "" + y); }
-    private static int[] bounds(Element n) {
-        Matcher m = Pattern.compile("\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]").matcher(n.getAttribute("bounds"));
-        return m.matches() ? new int[]{Integer.parseInt(m.group(1)),Integer.parseInt(m.group(2)),Integer.parseInt(m.group(3)),Integer.parseInt(m.group(4))} : new int[4];
-    }
 }
