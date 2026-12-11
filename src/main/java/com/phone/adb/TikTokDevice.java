@@ -20,6 +20,7 @@ interface TikTokDevice extends AutoCloseable {
     void activate(String appPackage);
     String shell(String... arguments);
     byte[] screenshot();
+    default String resolveShareLink(String text) throws Exception { throw new UnsupportedOperationException("设备传输未实现分享链接解析"); }
     int width();
     int height();
     default void resetUi() { }
@@ -100,14 +101,33 @@ interface TikTokDevice extends AutoCloseable {
             response("TIKTOK_UI_READY");
         }
         private String response(String prefix) throws Exception {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            return response(prefix,15);
+        }
+        private String response(String prefix,int seconds) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
             while (System.nanoTime() < deadline) {
                 String line = uiLines.poll(Math.max(1, deadline-System.nanoTime()), TimeUnit.NANOSECONDS);
                 if (line == null) break;
                 if (line.startsWith(prefix)) return line;
                 if (line.startsWith("TIKTOK_UI_ERROR:")) throw new IOException(line);
+                if (line.startsWith("TIKTOK_LINK_ERROR:")) throw new IOException(new String(Base64.getDecoder().decode(line.substring(18)),StandardCharsets.UTF_8));
             }
             throw new IOException("TikTok 页面读取超时");
+        }
+        @Override public synchronized String resolveShareLink(String text) throws Exception {
+            if(uiProcess==null || !uiProcess.isAlive())startUi();
+            uiInput.write("RESOLVE_LINK:"+Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8))+"\n");uiInput.flush();
+            String answer=response("TIKTOK_LINK:",35);
+            return new String(Base64.getDecoder().decode(answer.substring(12)),StandardCharsets.UTF_8);
+        }
+        String resolveShareLinkStandalone(String text) throws Exception {
+            String result=shell("env","CLASSPATH=/data/local/tmp/phone-tiktok-ui-v1.jar","app_process","/system/bin",
+                    "com.phone.tiktok.UiDump","--resolve-link",Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8)));
+            for(String line:result.split("\\R")) {
+                if(line.startsWith("TIKTOK_LINK:"))return new String(Base64.getDecoder().decode(line.substring(12)),StandardCharsets.UTF_8);
+                if(line.startsWith("TIKTOK_LINK_ERROR:"))throw new IOException(new String(Base64.getDecoder().decode(line.substring(18)),StandardCharsets.UTF_8));
+            }
+            throw new IOException("设备未返回分享链接解析结果");
         }
         private void closeUi() {
             if (uiProcess != null) {
@@ -167,6 +187,10 @@ interface TikTokDevice extends AutoCloseable {
             if (result.contains("Error") || result.contains("Exception")) throw new IllegalStateException("TikTok 启动失败: " + result);
         }
         public String shell(String... arguments) { return AdbDeviceScanner.shell(serial, arguments); }
+        @Override public String resolveShareLink(String text) throws Exception {
+            // Standalone helper never attaches UiAutomation, preserving the Appium session.
+            try(var device=new Adb(serial)) {return device.resolveShareLinkStandalone(text);}
+        }
         public byte[] screenshot() { return driver.getScreenshotAs(OutputType.BYTES); }
         public int width() { return driver.manage().window().getSize().width; }
         public int height() { return driver.manage().window().getSize().height; }

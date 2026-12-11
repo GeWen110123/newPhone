@@ -333,6 +333,65 @@ class TikTokCrawlerTest {
         }
     }
 
+    @Test void shortShareLinkIsResolvedByTheDeviceBeforeSavingVideo() throws Exception {
+        var device=new ShortLinkDevice();device.stage="profile";
+        var storage=mock(TikTokStorageService.class);
+        var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var result=crawler.videos("same.user","前六条",Map.of("works_count","1"),storage);
+            assertTrue(result.complete());assertEquals("1234567890123456789",result.videos().get(0).get("raw_id"));
+            assertEquals("https://vt.tiktok.com/device-only/",device.resolvedInput);
+        }
+    }
+
+    @Test void deviceLinkFailureReportsTheNetworkStageAndDoesNotSaveGuessedVideo() throws Exception {
+        var device=new ShortLinkDevice();device.stage="profile";device.networkFailure=true;
+        var storage=mock(TikTokStorageService.class);
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var error=assertThrows(IllegalStateException.class,()->crawler.videos("same.user","前六条",Map.of("works_count","1"),storage));
+            assertTrue(error.getMessage().contains("分享短链接解析异常（模拟器设备网络）"));
+            assertTrue(error.getMessage().contains("Connect timed out"));
+            verify(storage,never()).saveVideo(anyString(),anyString(),anyMap());
+        }
+    }
+
+    @Test void deviceResolvedLinkStillRejectsAnotherPublisher() throws Exception {
+        var device=new ShortLinkDevice();device.stage="profile";
+        device.canonical="https://www.tiktok.com/@another/video/1234567890123456789";
+        var storage=mock(TikTokStorageService.class);
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var error=assertThrows(IllegalStateException.class,()->crawler.videos("same.user","前六条",Map.of("works_count","1"),storage));
+            assertTrue(error.getMessage().contains("发布者与目标账号不一致"));
+            verify(storage,never()).saveVideo(anyString(),anyString(),anyMap());
+        }
+    }
+
+    private static class ShortLinkDevice extends FixtureDevice {
+        boolean sharing,copied,networkFailure;
+        String resolvedInput,canonical="https://www.tiktok.com/@same.user/video/1234567890123456789";
+        @Override public String source() {
+            if(!stage.equals("video"))return super.source();
+            return sharing?"<hierarchy><n text='Copy link' bounds='[300,700][600,900]'/></hierarchy>":
+                    "<hierarchy><n resource-id='app:id/cn1' text='0'/><n content-desc='Share video' bounds='[800,650][900,750]'/></hierarchy>";
+        }
+        @Override public String shell(String... args) {
+            if(args.length>1 && args[0].equals("am") && args[1].equals("broadcast")) {
+                String value=copied?"https://vt.tiktok.com/device-only/":"previous clipboard";
+                return "Broadcast completed: data=\""+Base64.getEncoder().encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"\"";
+            }
+            String result=super.shell(args);
+            if(List.of(args).equals(List.of("input","tap","850","700")))sharing=true;
+            if(List.of(args).equals(List.of("input","tap","450","800"))){sharing=false;copied=true;}
+            return result;
+        }
+        @Override public String resolveShareLink(String text) throws Exception {
+            resolvedInput=text;
+            if(networkFailure)throw new java.net.SocketTimeoutException("Connect timed out");
+            return canonical;
+        }
+    }
+
     private static class FixtureDevice implements TikTokDevice {
         String stage = "home";
         String query = "";

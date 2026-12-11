@@ -77,6 +77,8 @@ douyin_output/
 
 主服务器上安装 JDK 21、ADB platform-tools、FFmpeg/ffprobe，沿用项目数据库和 Redis 凭据，不把密码写入示例。服务器只连接 `192.168.0.27:5555`，不启动本地模拟器，不需要连接本机 5037，也不需要远程 Appium。
 
+192.168.0.61 无需访问 TikTok 外网。分享短链接通过 ADB 发到 0.27 的模拟器，使用模拟器网络解析跳转后返回真实作品链接；服务端不再自行请求 TikTok 短链。每次跳转只接受 TikTok HTTPS 地址，返回后仍校验目标账号和作品 ID。默认 ADB 模式复用页面读取连接；可选 Appium 模式使用不连接 UiAutomation 的独立设备命令，避免抢占 Appium 会话。设备端解析失败时，日志明确标注“确认作品 ID 失败：分享短链接解析异常（模拟器设备网络）”，不再只有裸露的连接超时文字。
+
 在 0.27 上保持 TikTok 蓝叠及桥进程运行；在 0.61 上先执行：
 
 ```text
@@ -114,5 +116,7 @@ $env:JAVA_HOME='C:/Program Files/Java/jdk-21'
 文件整理已完成：2,521 个已有文件复制并校验，1,346 条业务记录更新文件路径，3 份最终评论 JSON 合计 1,360 条。迁移检查没有遗漏路径或缺失文件；旧路径别名清理后，`tiktok/` 根目录仅保留上述五个分类目录。300 个无引用的旧测试文件已移入项目备份目录。报告在 `target/tiktok-storage-migration/applied-1796900272139/`，最终数据库与录屏校验在 `target/tiktok-full/final-migrated-state.log`，新版发布包为 `target/tiktok-release/phone.jar`。
 
 2026-12-10 的任务 5559 排查确认：`simhoul` 主页记住了“Reposted videos”标签，旧实现打开了原作者为其他账号的转发作品，被发布者校验正确拦截。修复为先切回自己的 Videos 标签、等待作品内容和截图稳定；该账号实际显示“No videos yet”，作品数为 0。已保留原文件路径并更正其作品数、记录无公开作品日志、将任务 5559 设为已完成；没有采集转发作品。设备验证结果为 `target/tiktok-owner-fix/simhoul-fixed/` 和 `task5559-completed.log`；有作品账号的截图验证为 `target/tiktok-owner-fix/yua-fixed/exact-profile.png`，首屏封面已加载。`yua_mikami` 当前应用主页没有显示作品总数，仍如实标记未知，不把首屏九张封面当作总数。最新回归验证共 47 项，46 通过，1 项默认实机条件测试跳过，另完成上述两次设备主页检查。
+
+2026-12-11 任务 5561（`kutarkelly`）在 09:28:28 已保存主页资料，09:28:52 在首条视频保存前报 `Connect timed out`。09:40:41 的完整堆栈进一步确认，错误来自服务端 `TikTokCrawler.resolveLink()` 调用 HTTPS 时的 TLS 握手重置。旧短链解析直接由服务端访问 TikTok，与 61 不能访问外网的部署条件冲突。现已将该请求移至模拟器。通过设置不可用的 Java HTTPS 代理确认采集进程无法访问外网后，设备端仍成功解析作品 `7015889926696750337`；完整的“搜索主页、打开首条作品、确认 ID”流程也通过。另验证非 TikTok 链接被拒绝、解析后页面连接仍可用、独立设备命令结果一致。日志在 `target/tiktok-network-fix/probe-device.log`、`probe-new-flow.log`，测试共 50 项，49 通过，1 项默认实机条件测试跳过；只做身份确认单项检查，没有录屏、采评论或清理生产数据。61 需更新发布包并重启后再重试任务；任务 5561 保留实际失败状态，未手工标成采集完成。
 
 本轮仅新增 TikTok 文件，原有抖音 Java、Mapper、配置逻辑均保持不变；工作区原先的 `application.yml` 修改保留。
