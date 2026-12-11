@@ -224,4 +224,11 @@ public final class TikTokUi {
                 n.getAttribute("resource-id").matches(".*:id/(?:long_press_layout|cn1|comment_count)$")
                         || !videoId(label(n)).isEmpty());
     }
+
+    public boolean photoPost() {
+        if (!videoPage()) return false;
+        return nodes.stream().anyMatch(n -> Pattern.compile("/photo/[0-9]{10,30}(?![0-9])").matcher(label(n)).find())
+                || Set.of("photo", "photos", "photo mode", "图片", "照片", "图集")
+                .contains(byId("s6a", "photo_mode_label", "photo_indicator").toLowerCase(Locale.ROOT));
+    }
 }
