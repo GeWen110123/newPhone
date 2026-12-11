@@ -422,8 +422,6 @@ public class TikTokCrawler implements AutoCloseable {
                         }
                         if (profileUpdated) break;
                     }
-                    System.out.printf("[tiktok-comments] video=%s captured=%d limit=%d profiles=%d%n",rawId,comments.size(),limit,comments.size()-missingProfiles(comments));
-                    TikTokProgress.report("视频 "+rawId+"：本次评论 "+comments.size()+"/"+limit+"，评论者资料 "+(comments.size()-missingProfiles(comments)));
                     if (expected >= 0 && comments.size() >= expected) { complete=true; reason="badge_count"; break; }
                     if (commentsEnd(ui)) { complete=true; reason="visible_end"; break; }
                     if (comments.size() >= limit) { complete=limit==2000; reason=complete?"policy_limit_2000":"sample_limit"; break; }
@@ -464,8 +462,8 @@ public class TikTokCrawler implements AutoCloseable {
             writeCommentsResult(resultFile,comments,complete,reason,expected);
             video.put("comment_collection_finished",true);
             commentMetadata(video,resultFile,comments,complete,reason,limit,profilesEnabled);
-            System.out.printf("[tiktok-comments-finished] video=%s captured=%d complete=%s reason=%s%n",rawId,comments.size(),complete,reason);
-            TikTokProgress.reportImportant("视频 "+rawId+"：本次评论采集结束，共 "+comments.size()+" 条，原因="+reason+"；后续不再补采此视频");
+            System.out.printf("[tiktok-comments-finished] video=%s complete=%s reason=%s%n",rawId,complete,reason);
+            TikTokProgress.reportImportant("视频 "+rawId+"：本次评论采集结束，原因="+reason+"；后续不再补采此视频");
         }
     }
 
