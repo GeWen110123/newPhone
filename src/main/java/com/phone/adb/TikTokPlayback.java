@@ -29,7 +29,6 @@ final class TikTokPlayback {
             long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
             while(ui.durationSeconds()<=0 && System.nanoTime()<until){Thread.sleep(150);ui=page();}
             boolean fromStart=seek(ui).map(TikTokPlayback::atStart).orElse(false);
-            if(ui.durationSeconds()<=0){device.releaseSeek();throw new IllegalStateException("TikTok 滑动条总时长未确认，未开始录屏");}
             return new Prepared(ui.durationSeconds(),fromStart,true,true);
         }
         int[] box=bounds(seek.get());int y=(box[1]+box[3])/2;

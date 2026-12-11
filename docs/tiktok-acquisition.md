@@ -22,7 +22,7 @@ douyin_output/
 
 每条视频结束后保存本次最终评论 JSON，包含实际评论、`complete`、`collection_finished` 和停止原因；即使未采全，它也是已结束的结果文件，后续不会读取它续采。调试证据及验收记录位于 `videosDir/failures`、`videosDir/trace`、`videosDir/runs`。文件路径由 `TikTokPaths` 统一管理；原有抖音目录和文件不移动。
 
-图片作品通过已校验发布者的 `/photo/作品ID` 链接或播放页专用 Photo 标识识别，固定录屏 15 秒，跳过视频暂停、滑动条及动态画面检查。图片录屏仍校验实际 MP4；Android 因静止画面未继续输出帧而导致文件短于 15 秒时，用真实录屏的最后一帧补齐到 15 秒，再保存实测时长。元数据标记 `media_type=photo`、`recording_policy=tiktok_photo_15_seconds`、`recording_motion_check=not_applicable_photo`，并记录原始时长与是否补帧。普通视频继续使用页面时长及动态校验；未知类型的静止画面不会直接冒充图片成功。图片录屏完成后沿用现有评论与下一条作品流程。
+图片作品通过已校验发布者的 `/photo/作品ID` 链接或播放页专用 Photo 标识识别。所有 TikTok 作品统一按已获取的时长录屏，无法获取时长时固定录屏 15 秒；不检查是否播放或画面是否变化，不因静止画面重试。Android 因静止画面未继续输出帧而使文件明显短于目标时，用实际录屏的最后一帧补齐，再保存实测时长。元数据为 `recording_policy=tiktok_page_duration` 或 `tiktok_15_second_fallback`，`recording_motion_check=disabled`，并记录原始文件时长及是否补帧。完成后沿用现有评论与下一条作品流程。
 
 旧版 TikTok 平铺文件的整理工具为 `scripts/tiktok/TikTokFileMigration.java`：`--stage` 只复制和校验，不改库；设备任务停止后，`--apply` 备份原记录并在事务中更新同一设备、同一账号的文件路径，确认没有遗漏和缺失文件。随后运行 `scripts/tiktok/Complete-StorageMigration.ps1 -ReportDirectory <迁移报告目录> -CollectorPid <已退出的采集进程ID>`，按校验清单移除旧路径别名，将无引用的旧测试文件移入项目 `target/tiktok-storage-archive/`。两步均不修改抖音文件。恢复任务时不加 `-CleanSample`，已结束视频的评论会直接跳过。
 
@@ -38,7 +38,7 @@ douyin_output/
 ## 采集口径
 
 - 主页顺序前六条，包含置顶作品。已保存六条后只补采这六条，不新增第七条。分享链接必须确认作品 ID 和发布者，防止串号。
-- 录屏复用现有 `AdbVideoRecorder`、`RecordingIntegrity`、FFmpeg。TikTok 先确认视频播放页，暂停并按住/拖动底部滑动条，读取独立的总时长标签；滑动条的 0–10000 范围值不是毫秒。按用户最新要求，不强制从第一帧开始，读取总时长后恢复播放并确认画面在动，连续录制总时长加 1 秒缓冲，覆盖完整一轮；单视频最长 900 秒。未出现滑动条时保留明确的 30 秒兜底；已识别滑动条却无法确认总时长时明确报错。每段 30 秒，原分辨率、20 Mbps；校验文件、时长和画面变化，静止录屏重试。`page_duration_seconds` 是页面总时长，`recording_target_seconds` 是含缓冲的录制目标，`recording_duration_seconds`/`recording_actual_seconds` 是 ffprobe 文件实测值；日志也显示实测值，避免将目标秒数当成文件时长。`recording_capture_mode=full_loop` 不声明从第一帧起录，旧记录的时长校验仍兼容原字段。
+- 录屏复用现有 `AdbVideoRecorder`、`RecordingIntegrity`、FFmpeg。TikTok 先确认作品页；页面已显示总时长时直接采用，否则尝试暂停并按住/拖动底部滑动条读取时长。滑动条的 0–10000 范围值不是毫秒。读到时长就按该秒数录制，不增加缓冲或截断到 900 秒；读不到时长统一录制 15 秒，包括已有滑动条却未显示总时长和时长读取失败。每段最多 30 秒，原分辨率、20 Mbps；不检测播放状态、画面变化，不重试静止录屏。仍校验传输结果和实际 MP4 时长，明显不足时补齐实际录屏的最后一帧。`page_duration_seconds` 是页面总时长，`recording_target_seconds` 是录制目标，`recording_duration_seconds`/`recording_actual_seconds` 是 ffprobe 文件实测值；`recording_capture_mode=timed`，`recording_motion_verified=false`。原抖音录屏逻辑不变。
 - 确认作品 ID 时会短暂打开“Send to/复制链接”面板，复制成功后立即点击面板自己的关闭按钮，并确认回到当前视频。不会通过返回键关闭，避免面板自动收起时误退到搜索页。暂停和录屏也会再次检查播放页，未回到视频时明确失败，不录制搜索结果或弹窗。
 - 评论按现有抖音每视频最多 2000 条的策略，展开可见回复、翻页、去重。达到 2000 条称为完成既定采集策略，不代表平台全部评论。低于 2000 的联调限额会明确标记为样本未完成。
 - 默认访问评论人员主页，读取实际展示的用户名、粉丝/关注/获赞/作品数、签名、头像和主页截图。平台未展示的字段保留未知，不推断年龄、性别、IP。默认不限制会话时间，热门置顶作品的人员资料采集可能持续较久。
@@ -129,3 +129,5 @@ $env:JAVA_HOME='C:/Program Files/Java/jdk-21'
 本地暂停/时长调试（61 已由用户停止）：确认总时长位于 `r70`，当前位置位于 `dcw`，需要拖动滑动条才展示。分享面板关闭按钮为当前版本的 `hsg`，改为复制后立即关闭、验证返回视频，防止返回键误退搜索页。一次失败的暂停恢复测试实际只生成 2.603 秒文件，已被时长校验拦截，未作为成功样本保存。最终使用完整一轮录制策略，作品 `7701866903408512276` 的页面时长 9 秒，录制目标 10 秒，实测 9.859089 秒，H2 入库使用相同实测值；随后滑到 `7619567703304457473`，PID 仍为 12968，没有重启。证据为 `target/tiktok-network-fix/recording-validated/` 和 `recording-validated.log`，仅写本地测试库，没有改写 61 的账号、视频、评论或任务状态。新增离线回归共 56 项，55 通过，1 项默认实机条件测试跳过。
 
 2026-12-11 图片作品 15 秒分支验证：隔离回归共 60 项，59 通过，1 项默认实机条件测试跳过。新增测试使用模拟的 ADB 传输和真实 FFmpeg/ffprobe，将两秒静止画面文件补齐并验证为 15.000 秒，确认图片分支不点击暂停、不拖动滑动条、不要求动态画面；另覆盖普通视频与标题 Photo 不误判、分享面板不能绕过播放页检查。日志为 `target/tiktok-network-fix/photo-tests.log`，发布包构建日志为 `photo-package.log`。当时 61 的任务 5561 正在运行且占用设备锁，本轮没有操作模拟器或改写生产数据；图片作品尚未在该设备实测。部署新包并重启后才会使用此分支。
+
+随后按用户要求统一取消 TikTok 播放状态判断：删除录屏前的运动画面对比与点击恢复、录屏后的静止检测和重试；时长读取失败也使用 15 秒，不再抛出总时长未确认异常。读取到时长时直接按该值录制，不加一秒缓冲。回归共 64 项，63 通过，1 项默认实机测试跳过；新增静止画面媒体用例覆盖已知 12 秒、未知时长 15 秒、读取失败 15 秒、图片 15 秒和 32 秒分段合并，均使用真实 FFmpeg/ffprobe 验证结果。ADB 传输为模拟，不操作设备或生产库。日志为 `target/tiktok-network-fix/timed-recording-tests.log`，发布包构建日志为 `timed-recording-package.log`。
