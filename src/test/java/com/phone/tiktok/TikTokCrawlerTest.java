@@ -19,13 +19,14 @@ class TikTokCrawlerTest {
     Object previousProfile;
     Map<String, String> previousSettings = new HashMap<>();
     @BeforeEach void output() {
-        for (String key : List.of("TIKTOK_BATCH_MAX_VIDEOS", "TIKTOK_COMMENT_LIMIT", "TIKTOK_TRACE_UI", "TIKTOK_COMMENT_PROFILE_ENABLED")) {
+        for (String key : List.of("TIKTOK_BATCH_MAX_VIDEOS", "TIKTOK_COMMENT_LIMIT", "TIKTOK_TRACE_UI", "TIKTOK_COMMENT_PROFILE_ENABLED", "TIKTOK_PROFILE_SCREENSHOT_WAIT_MS")) {
             previousSettings.put(key, System.getProperty(key));
         }
         System.setProperty("TIKTOK_BATCH_MAX_VIDEOS", "10");
         System.setProperty("TIKTOK_COMMENT_LIMIT", "3000");
         System.setProperty("TIKTOK_TRACE_UI", "false");
         System.setProperty("TIKTOK_COMMENT_PROFILE_ENABLED", "false");
+        System.setProperty("TIKTOK_PROFILE_SCREENSHOT_WAIT_MS", "0");
         previousProfile = ReflectionTestUtils.getField(RuoYiConfig.class, "profile");
         ReflectionTestUtils.setField(RuoYiConfig.class, "profile", directory.toString());
     }
@@ -58,6 +59,50 @@ class TikTokCrawlerTest {
         try (var files = Files.walk(directory)) {
             assertEquals(0, files.filter(p -> p.toString().endsWith(".png") || p.toString().endsWith(".json")).count());
         }
+    }
+
+    @Test void repostOnlyProfileWaitsForOwnPostsAndCompletesZeroWorkTaskWithLog() throws Exception {
+        var device = new FixtureDevice() {
+            boolean postsSelected;
+            int postReads;
+            @Override public String source() {
+                if (!stage.equals("profile")) return super.source();
+                String body = !postsSelected ? "<n resource-id='app:id/cover' bounds='[0,600][300,1000]'/>"
+                        : postReads++ < 3 ? "<n class='android.widget.ProgressBar'/>"
+                        : "<n text='No videos yet'/>";
+                if(postsSelected && postReads==2) return "<hierarchy><n class='android.widget.ProgressBar'/></hierarchy>";
+                return "<hierarchy><n text='@same.user'/><n text='粉丝 12'/><n text='关注 3'/>"
+                        + "<n content-desc='Videos' clickable='true' selected='"+postsSelected+"' bounds='[0,500][450,580]'/>"
+                        + "<n content-desc='Reposted videos' clickable='true' selected='"+!postsSelected+"'/>"+body+"</hierarchy>";
+            }
+            @Override public String shell(String... args) {
+                String result=super.shell(args);
+                if(List.of(args).equals(List.of("input","tap","225","540"))) postsSelected=true;
+                return result;
+            }
+            @Override public byte[] screenshot() {
+                assertTrue(postsSelected,"Never save a reposts grid as the account's works");
+                assertTrue(postReads>=3,"Wait for the empty-posts message instead of taking a blank screenshot");
+                return super.screenshot();
+            }
+        };
+        var storage=mock(TikTokStorageService.class);
+        var leases=mock(com.phone.module.service.DeviceLeaseService.class);
+        var tasks=mock(com.phone.module.service.IVideoTagsService.class);
+        var logs=mock(com.phone.module.service.IRunLogService.class);
+        var service=new com.phone.module.service.TikTokTaskService(leases,tasks,logs,storage) {
+            @Override protected TikTokCrawler open(String serial) throws Exception {
+                return new TikTokCrawler(device,serial,directory);
+            }
+        };
+        var task=new com.phone.module.domain.VideoTags();task.setId(5559L);task.setTags("视频,基本信息,评论");
+        service.execute(DeviceProfiles.tiktokSerial(),"tiktok:same.user",task,"test-lock","test-token");
+        assertEquals("2",task.getStatus()); verify(tasks).updateVideoTags(task);
+        verify(storage,atLeastOnce()).saveAccount(anyString(),eq("same.user"),argThat(profile -> "0".equals(profile.get("works_count"))));
+        verify(storage,never()).saveVideo(anyString(),anyString(),anyMap());
+        verify(logs).insertRunLog(argThat(log -> log.getRuningDetail().contains("无公开作品") && log.getRuningDetail().contains("数量为 0")));
+        assertFalse(device.commands.contains(List.of("input","tap","150","800")),"Do not open someone else's repost");
+        assertTrue(device.closed);
     }
 
     @Test void zeroCommentVideoIgnoresOldCheckpointAndWritesOnlyFinalResult() throws Exception {
@@ -255,7 +300,7 @@ class TikTokCrawlerTest {
             boolean reordered;
             int loadingReads;
             @Override public String source() {
-                if (person != null) return "<hierarchy><n text='@" + person + "'/><n text='Followers 0'/><n text='Following 0'/></hierarchy>";
+                if (person != null) return "<hierarchy><n text='@" + person + "'/><n text='Followers 0'/><n text='Following 0'/><n text='No videos yet'/></hierarchy>";
                 if (!commentPanel) return super.source();
                 if (reordered && loadingReads++ < 10) return "<hierarchy><n text='Comments'/></hierarchy>";
                 String second = reordered ? "gamma" : "beta";
