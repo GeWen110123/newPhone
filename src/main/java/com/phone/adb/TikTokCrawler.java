@@ -394,6 +394,9 @@ public class TikTokCrawler implements AutoCloseable {
                 while (comments.size() < limit && System.nanoTime() < deadline && stalls < 8) {
                     TikTokUi ui = page();
                     if (!commentPanel(ui)) throw new IllegalStateException("已离开评论区");
+                    if (commentsDisabled(ui)) {
+                        complete=true; reason="comments_disabled"; video.put("comments_disabled",true); break;
+                    }
                     List<Map<String, Object>> visible = parseComments(ui);
                     if (visible.isEmpty() && !commentsEnd(ui)) {
                         if (System.nanoTime()-lastRowsAt > Duration.ofSeconds(60).toNanos()) throw new IllegalStateException("评论内容持续加载中");
@@ -595,7 +598,14 @@ public class TikTokCrawler implements AutoCloseable {
     }
 
     private static boolean commentsEnd(TikTokUi ui) {
-        return ui.has("No more comments", "没有更多评论", "暂时没有更多了", "No comments yet", "Be the first to comment", "暂无评论", "还没有评论");
+        return commentsDisabled(ui) || ui.has("No more comments", "没有更多评论", "暂时没有更多了", "No comments yet", "Be the first to comment", "暂无评论", "还没有评论");
+    }
+
+    private static boolean commentsDisabled(TikTokUi ui) {
+        return ui.nodes().stream().filter(n -> !id(n,"desc","video_desc","description","d0g","comment_text","comment_content"))
+                .map(TikTokUi::label).map(value -> value.replaceAll("\\s+"," ").replaceAll("[.!。！]+$","").trim())
+                .anyMatch(value -> Set.of("this creator turned off comments","comments are turned off","comments are disabled",
+                        "作者已关闭评论","该作者已关闭评论","该用户已关闭评论","评论已关闭").contains(value.toLowerCase(Locale.ROOT)));
     }
 
     private void awaitCommentsContent() throws Exception {
@@ -615,7 +625,7 @@ public class TikTokCrawler implements AutoCloseable {
     private static boolean commentPanel(TikTokUi ui) {
         return ui.nodes().stream().anyMatch(n -> id(n, "n6r") || text(n, "Reply", "回复", "Comments", "评论"))
                 || !parseComments(ui).isEmpty()
-                || ui.has("No comments yet", "Be the first to comment", "暂无评论", "还没有评论", "No more comments", "没有更多评论", "暂时没有更多了");
+                || commentsEnd(ui);
     }
 
     private void openFirstVideo() throws Exception {

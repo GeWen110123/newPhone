@@ -22,6 +22,8 @@ douyin_output/
 
 每条视频结束后保存本次最终评论 JSON，包含实际评论、`complete`、`collection_finished` 和停止原因；即使未采全，它也是已结束的结果文件，后续不会读取它续采。调试证据及验收记录位于 `videosDir/failures`、`videosDir/trace`、`videosDir/runs`。文件路径由 `TikTokPaths` 统一管理；原有抖音目录和文件不移动。
 
+评论面板显示 `This creator turned off comments`、`Comments are disabled` 或“该作者已关闭评论”等提示时，直接按评论已关闭结束本次采集，保存当前实际结果（初次打开时为空），标记 `comments_disabled=true`、`comments_end_reason=comments_disabled`、`comments_complete=true` 和 `comment_collection_finished=true`，关闭面板继续下一条，不等待评论加载超时、不触发异常重启。原页面显示的评论计数保留，不以关闭评论推测历史评论总数。
+
 图片作品通过已校验发布者的 `/photo/作品ID` 链接或播放页专用 Photo 标识识别。所有 TikTok 作品统一按已获取的时长录屏，无法获取时长时固定录屏 15 秒；不检查是否播放或画面是否变化，不因静止画面重试。Android 因静止画面未继续输出帧而使文件明显短于目标时，用实际录屏的最后一帧补齐，再保存实测时长。元数据为 `recording_policy=tiktok_page_duration` 或 `tiktok_15_second_fallback`，`recording_motion_check=disabled`，并记录原始文件时长及是否补帧。完成后沿用现有评论与下一条作品流程。
 
 旧版 TikTok 平铺文件的整理工具为 `scripts/tiktok/TikTokFileMigration.java`：`--stage` 只复制和校验，不改库；设备任务停止后，`--apply` 备份原记录并在事务中更新同一设备、同一账号的文件路径，确认没有遗漏和缺失文件。随后运行 `scripts/tiktok/Complete-StorageMigration.ps1 -ReportDirectory <迁移报告目录> -CollectorPid <已退出的采集进程ID>`，按校验清单移除旧路径别名，将无引用的旧测试文件移入项目 `target/tiktok-storage-archive/`。两步均不修改抖音文件。恢复任务时不加 `-CleanSample`，已结束视频的评论会直接跳过。

@@ -5,6 +5,8 @@ import com.phone.module.domain.Video;
 import com.phone.module.service.TikTokStorageService;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.file.*;
@@ -122,6 +124,38 @@ class TikTokCrawlerTest {
             assertTrue(Files.isRegularFile(resultFile));
             assertTrue(com.alibaba.fastjson.JSON.parseObject(Files.readString(resultFile)).getBooleanValue("collection_finished"));
             assertTrue(Files.readString(directory.resolve("1234567890123456789_comments.json")).contains("must not resume"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"This creator turned off comments","Comments are disabled.","该作者已关闭评论"})
+    void disabledCommentsSaveAnEmptyFinishedResultCloseThePanelAndContinue(String notice) throws Exception {
+        var device=new FixtureDevice() {
+            @Override public String source() {
+                if(commentPanel && videoIndex==0)return "<hierarchy><n text='Comments'/><n text='"+notice+"'/></hierarchy>";
+                String xml=super.source();
+                return videoIndex>0?xml.replace("text='2'","text='0'"):xml;
+            }
+        };
+        device.stage="profile";device.partialComments=true;
+        var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call->List.copyOf(saved));
+        doAnswer(call->{Map<String,Object> data=call.getArgument(2);var row=new Video();row.setUid(data.get("uid").toString());
+            row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(data));saved.add(row);return null;
+        }).when(storage).saveVideo(anyString(),anyString(),anyMap());
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","2"),storage);
+            assertTrue(result.complete());assertEquals(2,result.videos().size());
+            var first=result.videos().get(0);
+            assertEquals(List.of(),first.get("comments"));assertEquals(true,first.get("comments_complete"));
+            assertEquals(true,first.get("comment_collection_finished"));assertEquals(true,first.get("comments_disabled"));
+            assertEquals("comments_disabled",first.get("comments_end_reason"));
+            assertFalse(first.containsKey("comments_error"));assertFalse(first.containsKey("requires_device_reset"));
+            var json=com.alibaba.fastjson.JSON.parseObject(Files.readString(TikTokPaths.comments(directory,DeviceProfiles.tiktokSerial(),"1234567890123456789")));
+            assertEquals(0,json.getJSONArray("comments").size());assertTrue(json.getBooleanValue("complete"));
+            assertEquals("comments_disabled",json.getString("end_reason"));assertFalse(device.commentPanel);
+            assertTrue(device.commands.contains(List.of("input","keyevent","4")));
+            assertEquals(1,device.videoIndex);
         }
     }
 
