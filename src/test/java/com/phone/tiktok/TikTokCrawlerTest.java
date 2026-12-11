@@ -159,22 +159,23 @@ class TikTokCrawlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints={80,81,500})
-    void exactWebTotalsAtOrAboveEightyUseTheRequestedAcquisitionLimit(int actual) throws Exception {
+    @ValueSource(ints={99,100,101,102,500})
+    void exactWebTotalsKeepOneHundredAndClampOnlyLargerValues(int actual) throws Exception {
         var device=new FixtureDevice(){@Override public String profileHtml(String username){return TikTokWorksCountTest.html(username,"\"stats\":{\"videoCount\":"+actual+"}");}};
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
-            var profile=crawler.account("same.user");assertEquals("80",profile.get("works_count"));assertEquals(true,profile.get("works_count_capped"));
-            assertEquals(Integer.toString(actual),profile.get("works_count_actual"));assertEquals(80,profile.get("works_count_limit"));
+            var profile=crawler.account("same.user");assertEquals(Integer.toString(Math.min(101,actual)),profile.get("works_count"));assertEquals(actual>100,profile.get("works_count_capped"));
+            assertEquals(actual<=100,profile.get("works_count_exact"));
+            assertEquals(Integer.toString(actual),profile.get("works_count_actual"));assertEquals(101,profile.get("works_count_limit"));
         }
     }
 
-    @Test void anExistingEightyCompletedPostsEndTheTaskEvenWithAnOldUnknownOrLargerTotal() throws Exception {
+    @Test void anExistingOneHundredAndOneCompletedPostsEndAnUnknownOrLargerTask() throws Exception {
         var device=new FixtureDevice();device.stage="profile";var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
-        for(int i=0;i<80;i++){var row=new Video();row.setUid("tiktok:"+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
+        for(int i=0;i<101;i++){var row=new Video();row.setUid("tiktok:"+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
         when(storage.videos("same.user")).thenReturn(saved);
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             var unknown=new LinkedHashMap<String,Object>();unknown.put("works_count","-1");
-            assertTrue(crawler.videos("same.user","评论",unknown,storage).complete());assertEquals("80",unknown.get("works_count"));
+            assertTrue(crawler.videos("same.user","评论",unknown,storage).complete());assertEquals("101",unknown.get("works_count"));
             assertTrue(crawler.videos("same.user","评论",Map.of("works_count","500"),storage).complete());
             assertTrue(device.commands.isEmpty());
         }

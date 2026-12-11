@@ -8,7 +8,8 @@ import java.util.concurrent.TimeUnit;
 
 /** Exact profile-grid counting. An incomplete or ambiguous grid never becomes a total. */
 final class TikTokWorksCounter {
-    static final int LIMIT=80;
+    static final int EXACT_LIMIT=100;
+    static final int LIMIT=EXACT_LIMIT+1;
     private TikTokWorksCounter() { }
     static Optional<TikTokProfileStats.Count> count(TikTokDevice device,String username,TikTokUi initial,
                                                    Predicate<Element> cover) throws Exception {

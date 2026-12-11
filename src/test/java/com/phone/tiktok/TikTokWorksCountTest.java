@@ -1,6 +1,8 @@
 package com.phone.adb;
 
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Element;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,11 +45,20 @@ class TikTokWorksCountTest {
         var loading=new Grid(false,List.of(new int[]{0,1}));loading.loading=true;
         assertTrue(count(loading).isEmpty());
     }
-    @Test void stopsAtEightyDistinctSlotsAndRestoresWithoutTraversingTheRemainingPages() throws Exception {
+    @Test void stopsOnlyAfterProvingMoreThanOneHundredDistinctSlots() throws Exception {
         var pages=new ArrayList<int[]>();for(int i=0;i<60;i++)pages.add(new int[]{i*2,i*2+1,i*2+2});
         var device=new Grid(true,pages);var result=count(device).orElseThrow();
-        assertEquals(80,result.value());assertTrue(result.capped());assertEquals("adb_grid_limit",result.source());
+        assertEquals(101,result.value());assertTrue(result.capped());assertEquals("adb_grid_limit",result.source());
         assertTrue(device.forwardCalls<pages.size()-1);assertEquals(0,device.page);
+    }
+    @ParameterizedTest
+    @ValueSource(ints={99,100})
+    void countsThroughTheRealEndAtOrBelowOneHundred(int actual) throws Exception {
+        var pages=new ArrayList<int[]>();
+        for(int i=0;i<actual;i+=2){int length=Math.min(3,actual-i);int[] slots=new int[length];for(int j=0;j<length;j++)slots[j]=i+j;pages.add(slots);}
+        var device=new Grid(true,pages);var result=count(device).orElseThrow();
+        assertEquals(actual,result.value());assertFalse(result.capped());assertEquals("adb_grid_positions",result.source());
+        assertTrue(device.forwardCalls>=pages.size()+1);assertEquals(0,device.page);
     }
     static Optional<TikTokProfileStats.Count> count(Grid device) throws Exception{return TikTokWorksCounter.count(device,"same.user",new TikTokUi(device.source()),n->n.getAttribute("resource-id").endsWith("/cover"));}
     static class Grid implements TikTokDevice {

@@ -147,7 +147,7 @@ public class TikTokCrawler implements AutoCloseable {
         profile.put("works_count_exact",!capped);profile.put("works_count_capped",capped);
         profile.put("works_count_limit",TikTokWorksCounter.LIMIT);profile.put("works_count_checked_at",java.time.Instant.now().toString());
         worksCounts.put(username,new TikTokProfileStats.Count(effective,found.source(),capped));
-        TikTokProgress.reportImportant("已确认账号 "+username+" 作品采集目标="+effective+(capped?"（达到80条上限）":"")+"，来源="+found.source());
+        TikTokProgress.reportImportant("已确认账号 "+username+" 作品采集目标="+effective+(capped?"（超过100条，统一按101条处理）":"")+"，来源="+found.source());
     }
 
     /** A profile may remember its Reposts tab. Never interpret that grid as authored works. */
