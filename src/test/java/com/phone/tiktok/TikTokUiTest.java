@@ -4,6 +4,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TikTokUiTest {
+    @Test void readsTikTokSeparateTotalTimeInsteadOfNormalizedSeekRange() {
+        var ui=new TikTokUi("<hierarchy><n resource-id='app:id/dcw' text='00:01'/><n text='/'/>"
+                +"<n resource-id='app:id/r70' text='00:12'/><n class='android.widget.SeekBar' range-max='10000.0'/></hierarchy>");
+        assertEquals(12,ui.durationSeconds());
+        assertEquals(-1,new TikTokUi("<hierarchy><n class='android.widget.SeekBar' range-max='10000.0'/></hierarchy>").durationSeconds());
+        assertEquals(3723,new TikTokUi("<hierarchy><n text='00:01 / 01:02:03'/></hierarchy>").durationSeconds());
+    }
     @Test void readsSingleFollowerProfileInsteadOfTreatingItAsLoadingFailure() {
         var ui=new TikTokUi("<hierarchy><n text='@user9081209615850'/><n text='7'/><n text='Following'/>"
                 + "<n text='1'/><n text='Follower'/><n text='0'/><n text='Likes'/><n text='No videos yet'/></hierarchy>");

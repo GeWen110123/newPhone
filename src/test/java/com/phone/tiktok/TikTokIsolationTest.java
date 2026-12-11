@@ -129,4 +129,22 @@ class TikTokIsolationTest {
         assertEquals("3",task.getStatus()); assertEquals(1L,task.getRunNum());
         verify(tasks).updateVideoTags(task); verify(leases).release("key","token");
     }
+
+    @Test void transitionLogsAreSavedImmediatelyAndDoNotLeakToTheNextWorker() throws Exception {
+        var leases=mock(DeviceLeaseService.class);var tasks=mock(IVideoTagsService.class);var logs=mock(IRunLogService.class);
+        var worker=spy(new TikTokTaskService(leases,tasks,logs,mock(TikTokStorageService.class)));
+        when(leases.keepAlive("key","token")).thenReturn(()->{});
+        doAnswer(call->{
+            TikTokProgress.report("ordinary progress");TikTokProgress.report("throttled progress");
+            TikTokProgress.reportImportant("next video transition");
+            return new TikTokCrawler.Result(List.of(),true,"done");
+        }).when(worker).crawl(anyString(),anyString(),anyString());
+        var task=new VideoTags();task.setId(5561L);task.setTags("评论");
+        worker.execute(DeviceProfiles.tiktokSerial(),"kutarkelly",task,"key","token");
+        TikTokProgress.reportImportant("outside task");
+        verify(logs,times(3)).insertRunLog(any());
+        verify(logs).insertRunLog(argThat(log->log.getRuningDetail().contains("next video transition")));
+        verify(logs,never()).insertRunLog(argThat(log->log.getRuningDetail().contains("throttled progress") || log.getRuningDetail().contains("outside task")));
+        assertEquals("2",task.getStatus());
+    }
 }

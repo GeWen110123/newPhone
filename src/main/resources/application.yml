@@ -4,13 +4,13 @@ spring:
   application:
     name: phone
   datasource:
-    url: "${MYSQL_URL:jdbc:mysql://localhost:3306/phone?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}"
+    url: "${MYSQL_URL:jdbc:mysql://192.168.0.61:3306/phone?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}"
     username: "${MYSQL_USERNAME:root}"
     password: "${MYSQL_PASSWORD:Danteng2020!@#}"
     hikari:
       maximum-pool-size: 10
   redis:
-    host: "${REDIS_HOST:localhost}"
+    host: "${REDIS_HOST:192.168.0.61}"
     port: ${REDIS_PORT:6379}
     password: "${REDIS_PASSWORD:Danteng2020!@#}"
     database: ${REDIS_DATABASE:0}

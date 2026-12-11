@@ -15,6 +15,9 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import android.util.Base64;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.MotionEvent;
+import android.view.InputDevice;
+import android.os.SystemClock;
 import java.net.URI;
 import java.net.HttpURLConnection;
 import java.util.regex.Pattern;
@@ -22,6 +25,8 @@ import java.util.regex.Pattern;
 /** Short-lived shell UI dump. Reads the live hierarchy without waiting for the video feed to idle. */
 public final class UiDump {
     static int count;
+    static long touchDown;
+    static float seekX,seekY;
     public static void main(String[] args) throws Exception {
         if(args.length==2 && "--resolve-link".equals(args[0])) {
             respondLink(new String(Base64.decode(args[1],Base64.DEFAULT),"UTF-8"),10000);
@@ -51,6 +56,15 @@ public final class UiDump {
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
                 String command;
                 while ((command = input.readLine()) != null && !"QUIT".equals(command)) {
+                    if("SEEK_HOLD".equals(command) || "SEEK_RELEASE".equals(command)) {
+                        try {
+                            if("SEEK_HOLD".equals(command)) {
+                                holdSeek(ui);Thread.sleep(150);
+                                System.out.println("TIKTOK_SEEK_HELD:"+Base64.encodeToString(dump(ui),Base64.NO_WRAP));
+                            } else {releaseSeek(ui);System.out.println("TIKTOK_SEEK_RELEASED");}
+                        }catch(Exception error){releaseSeek(ui);System.out.println("TIKTOK_UI_ERROR:"+error.getClass().getSimpleName()+":"+error.getMessage());}
+                        System.out.flush();continue;
+                    }
                     if (command.startsWith("RESOLVE_LINK:")) {
                         respondLink(new String(Base64.decode(command.substring(13),Base64.DEFAULT),"UTF-8"),25000);
                         continue;
@@ -66,11 +80,45 @@ public final class UiDump {
                 try (FileOutputStream output = new FileOutputStream(args[0])) { output.write(dump(ui)); }
             }
         } finally {
+            if(ui!=null)try{releaseSeek(ui);}catch(Exception ignored){}
             if (ui != null) try { UiAutomation.class.getDeclaredMethod("disconnect").invoke(ui); } catch (Exception ignored) { }
             thread.quitSafely();
         }
         System.out.println("TIKTOK_UI_DUMP_OK");
         System.exit(0);
+    }
+
+    static void holdSeek(UiAutomation ui) throws Exception {
+        releaseSeek(ui);
+        AccessibilityNodeInfo root=ui.getRootInActiveWindow(),seek=null;
+        try {
+            if(root==null || !tiktok(root))throw new IllegalStateException("No TikTok video root");
+            seek=findSeek(root);
+            if(seek==null)throw new IllegalStateException("No visible video SeekBar");
+            Rect box=new Rect();seek.getBoundsInScreen(box);
+            AccessibilityNodeInfo.RangeInfo range=seek.getRangeInfo();
+            float ratio=range!=null && range.getMax()>range.getMin()?(range.getCurrent()-range.getMin())/(range.getMax()-range.getMin()):.5f;
+            float start=box.left+Math.max(0,Math.min(1,ratio))*box.width();
+            seekY=box.centerY();seekX=box.left+2;touchDown=SystemClock.uptimeMillis();
+            inject(ui,MotionEvent.ACTION_DOWN,start,seekY);Thread.sleep(100);
+            for(int step=1;step<=40;step++){inject(ui,MotionEvent.ACTION_MOVE,start+(seekX-start)*step/40f,seekY);Thread.sleep(25);}
+        }finally{if(seek!=null)seek.recycle();if(root!=null)root.recycle();}
+    }
+    static AccessibilityNodeInfo findSeek(AccessibilityNodeInfo node) {
+        if(node.isVisibleToUser() && value(node.getClassName()).contains("SeekBar"))return AccessibilityNodeInfo.obtain(node);
+        for(int i=0;i<node.getChildCount();i++) {
+            AccessibilityNodeInfo child=node.getChild(i);
+            if(child==null)continue;
+            try{AccessibilityNodeInfo found=findSeek(child);if(found!=null)return found;}finally{child.recycle();}
+        }
+        return null;
+    }
+    static void releaseSeek(UiAutomation ui) throws Exception {
+        if(touchDown!=0)try{inject(ui,MotionEvent.ACTION_UP,seekX,seekY);}finally{touchDown=0;}
+    }
+    static void inject(UiAutomation ui,int action,float x,float y) {
+        MotionEvent event=MotionEvent.obtain(touchDown,SystemClock.uptimeMillis(),action,x,y,0);event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try{if(!ui.injectInputEvent(event,true))throw new IllegalStateException("Seek touch injection failed");}finally{event.recycle();}
     }
 
     /** Use the emulator's network, so the collecting server only needs ADB connectivity. */
@@ -148,6 +196,8 @@ public final class UiDump {
         attr(xml,"can-scroll-backward",(n.getActions() & AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)!=0);
         attr(xml,"checkable",n.isCheckable()); attr(xml,"checked",n.isChecked()); attr(xml,"visible-to-user",n.isVisibleToUser());
         attr(xml,"bounds","["+bounds.left+","+bounds.top+"]["+bounds.right+","+bounds.bottom+"]");
+        AccessibilityNodeInfo.RangeInfo range=n.getRangeInfo();
+        if(range!=null){attr(xml,"range-min",range.getMin());attr(xml,"range-max",range.getMax());attr(xml,"range-current",range.getCurrent());attr(xml,"range-type",range.getType());}
         for (int i=0;i<n.getChildCount();i++) {
             AccessibilityNodeInfo child=n.getChild(i);
             if(child!=null) try { if(child.isVisibleToUser()) node(xml,child,i,depth+1); } finally { child.recycle(); }
