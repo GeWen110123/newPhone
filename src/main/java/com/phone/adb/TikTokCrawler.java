@@ -24,6 +24,7 @@ public class TikTokCrawler implements AutoCloseable {
     private int traceSequence;
     private int profilesSinceMemoryCheck;
     private final Map<String, Map<String, Object>> commenterProfiles = new HashMap<>();
+    private final Set<String> photoIds = new HashSet<>();
 
     public record Result(List<Map<String, Object>> videos, boolean complete, String message) {}
 
@@ -240,6 +241,7 @@ public class TikTokCrawler implements AutoCloseable {
                 next(); continue;
             }
             Map<String, Object> video = metadata(ui);
+            if (photoIds.contains(rawId) || ui.photoPost()) video.put("media_type", "photo");
             video.put("raw_id", rawId); video.put("uid", key);
             video.put("author", TikTokIdentity.username(username));
             video.put("video_index", old == null ? saved.size() + 1 : old.getVideoIndex());
@@ -308,11 +310,12 @@ public class TikTokCrawler implements AutoCloseable {
         String visible = TikTokUi.videoId(source);
         if (!visible.isEmpty()) {
             requireVideoOwner(source, expectedAuthor);
+            if (source.contains("/photo/" + visible)) photoIds.add(visible);
             return visible;
         }
         String previousClipboard = clipboard();
         try {
-            click(n -> n.getAttribute("content-desc").matches("(?is).*(?:分享视频|Share video).*"), "视频分享入口");
+            click(n -> n.getAttribute("content-desc").matches("(?is).*(?:分享视频|分享图片|分享作品|Share (?:video|photo|post)).*"), "作品分享入口");
             click(n -> text(n, "Copy link", "复制链接"), "复制作品链接");
             String link = "";
             for (int i = 0; i < 8; i++) {
@@ -333,6 +336,7 @@ public class TikTokCrawler implements AutoCloseable {
             String id = TikTokUi.videoId(canonical);
             if (id.isEmpty()) throw new IllegalStateException("未从 TikTok 作品分享链接确认视频 ID");
             requireVideoOwner(canonical, expectedAuthor);
+            if (canonical.contains("/photo/" + id)) photoIds.add(id);
             return id;
         } finally {
             closeSharePanel();

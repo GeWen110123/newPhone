@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $validation = Join-Path $repo 'target\tiktok-tests'
 New-Item -ItemType Directory -Path $validation -Force | Out-Null
-# 已有未提交的 EmulatorCollectionSmokeTest 引用了不存在的构造方法，保持它原样。
+# 已有 EmulatorCollectionSmokeTest 引用了不存在的构造方法，保持它原样。
 # 为本次新增测试生成独立 POM，仅隔离 testSourceDirectory，生产源码/依赖仍来自原项目。
 [xml]$pom = Get-Content -LiteralPath (Join-Path $repo 'pom.xml') -Raw
 $ns = $pom.DocumentElement.NamespaceURI
