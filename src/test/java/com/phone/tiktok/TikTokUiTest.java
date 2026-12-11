@@ -48,6 +48,13 @@ class TikTokUiTest {
         assertEquals("-1", ui.profile("some.user").get("works_count"));
     }
 
+    @Test void repostsEmptyStateNeverClaimsTheAccountHasZeroAuthoredWorks() {
+        var ui=new TikTokUi("<hierarchy><n text='@same.user'/><n text='粉丝 12'/><n text='关注 3'/>"
+                +"<n content-desc='Reposted videos' selected='true'/><n text='No videos yet'/></hierarchy>");
+        assertEquals("-1",ui.profile("same.user").get("works_count"));
+        assertEquals("not_displayed",ui.profile("same.user").get("works_count_source"));
+    }
+
     @Test void handlesChineseAndEnglishCountsAndStableVideoLinks() {
         assertEquals(24000, TikTokUi.number("2.4 万")); assertEquals(12345, TikTokUi.number("12,345"));
         assertEquals(1200000, TikTokUi.number("1.2M")); assertEquals(-1, TikTokUi.number("评论"));

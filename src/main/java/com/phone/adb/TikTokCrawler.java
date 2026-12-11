@@ -72,7 +72,7 @@ public class TikTokCrawler implements AutoCloseable {
         pause(1200);
         for (int attempt = 0; attempt < 12; attempt++) {
             TikTokUi ui = page();
-            try { return saveProfile(ui.profile(expected), ui); } catch (IllegalStateException ignored) { }
+            if (confirmedProfile(ui, expected)) return saveProfile(expected, ui);
             // 搜索结果加载后会重排分类，必须按本次页面重新定位并确认 Users 已选中。
             Optional<Element> users = ui.nodes().stream().filter(n -> text(n, "Users", "用户")).findFirst();
             boolean usersSelected = ui.nodes().stream().anyMatch(n -> text(n, "Users", "用户")
@@ -82,18 +82,80 @@ public class TikTokCrawler implements AutoCloseable {
                 String value = TikTokUi.handleLabel(n).replaceFirst("^@", "");
                 return expected.equalsIgnoreCase(value) && !"android.widget.EditText".equals(n.getAttribute("class"));
             }).sorted(Comparator.comparingInt(n -> id(n, "spw", "unique_id", "user_unique_id") ? 0 : 1)).findFirst();
-            if (candidate.isPresent()) { tap(candidate.get()); pause(700); }
+            if (candidate.isPresent()) {
+                tap(candidate.get());
+                return saveProfile(expected, await(p -> confirmedProfile(p,expected), "目标 TikTok 主页",30000));
+            }
             else pause(700);
         }
         throw new IllegalStateException("搜索结果未精确确认 TikTok 用户: " + expected);
     }
 
-    private Map<String, Object> saveProfile(Map<String, Object> profile, TikTokUi ui) throws Exception {
+    private static boolean confirmedProfile(TikTokUi ui,String username) {
+        try { ui.profile(username); return true; } catch (IllegalStateException ignored) { return false; }
+    }
+
+    private Map<String, Object> saveProfile(String username, TikTokUi ui) throws Exception {
+        ui = readyProfile(username,ui);
+        Map<String,Object> profile = ui.profile(username);
         profile.put("zhuye", screenshot(TikTokPaths.profile(output,"zhuye",UUID.randomUUID().toString())));
         // Fixture transports need not supply decodable images; real screenshots do.
         String avatar = avatar(ui, device.screenshot(), "avatar_" + profile.get("id"));
         if (!avatar.isBlank()) profile.put("touxiang", avatar);
         return profile;
+    }
+
+    /** A profile may remember its Reposts tab. Never interpret that grid as authored works. */
+    private TikTokUi readyProfile(String username,TikTokUi initial) throws Exception {
+        TikTokUi ui = initial;
+        Optional<Element> posts = ownPostsTab(ui);
+        if (posts.isPresent() && !"true".equals(posts.get().getAttribute("selected"))) {
+            tap(posts.get());
+            ui = await(p -> confirmedProfile(p,username) && ownPostsSelected(p),"切换到目标账号作品",20000);
+        }
+        int minimum = Math.max(0,Integer.parseInt(AndroidCollector.setting("TIKTOK_PROFILE_SCREENSHOT_WAIT_MS","5000")));
+        long started = System.nanoTime();
+        long deadline = started + Duration.ofMillis(Math.max(20000,minimum+1000L)).toNanos();
+        int stable = 0;
+        do {
+            checkCancelled();
+            if (!ui.username().isBlank() && !TikTokIdentity.username(username).equals(ui.username()))
+                throw new IllegalStateException("主页身份发生变化: 目标="+username+"，实际="+ui.username());
+            if (!confirmedProfile(ui,username) || !ownPostsSelected(ui)) {
+                stable=0;
+                Optional<Element> pending=ownPostsTab(ui);
+                if (confirmedProfile(ui,username) && pending.isPresent() && !ownPostsSelected(ui)) {
+                    tap(pending.get()); started=System.nanoTime();
+                }
+                pause(500); ui=page(); continue;
+            }
+            boolean loading = ui.nodes().stream().anyMatch(n -> n.getAttribute("class").contains("ProgressBar")
+                    || text(n,"Loading", "Loading...", "加载中", "加载中..."));
+            boolean content = ui.has("No videos yet","No posts yet","暂无作品","还没有发布作品",
+                    "This account is private","此账号为私密账号","这是私密账号")
+                    || ui.nodes().stream().anyMatch(this::postCover);
+            stable = !loading && content ? stable+1 : 0;
+            if (stable>=2 && System.nanoTime()-started>=Duration.ofMillis(minimum).toNanos()) return ui;
+            pause(500); ui = page();
+        } while (System.nanoTime()<deadline);
+        throw new IllegalStateException("TikTok 主页作品区域持续加载中，未保存空白主页截图: "+username);
+    }
+
+    private Optional<Element> ownPostsTab(TikTokUi ui) {
+        return ui.nodes().stream().filter(n -> appNode(n) && text(n,"Videos","Posts","作品","视频")
+                && ("true".equals(n.getAttribute("clickable")) || n.getAttribute("class").contains("Tab")))
+                .findFirst();
+    }
+
+    private boolean ownPostsSelected(TikTokUi ui) {
+        return ownPostsTab(ui).map(n -> "true".equals(n.getAttribute("selected"))).orElseGet(() ->
+                ui.nodes().stream().noneMatch(n -> "true".equals(n.getAttribute("selected"))
+                        && text(n,"Reposted videos","Reposts","Liked videos","转发","转发作品","喜欢","赞过")));
+    }
+
+    private boolean postCover(Element node) {
+        return id(node,"cover","video_cover","post_cover") || isGridCover(node)
+                || node.getAttribute("content-desc").matches("(?is).*(?:video|视频|播放).*\\d+.*") && bounds(node)[1]>height/4;
     }
 
     private void home() throws Exception {
@@ -152,7 +214,8 @@ public class TikTokCrawler implements AutoCloseable {
                 : works >= 0 ? (int) Math.min(Integer.MAX_VALUE, works) : Integer.MAX_VALUE;
         Map<String, Video> saved = new LinkedHashMap<>();
         for (Video video : previous) saved.put(video.getUid(), video);
-        if (target == 0 || enough(previous, options, target)) return new Result(List.of(), true, "已达到目标条数");
+        if (target == 0) return new Result(List.of(), true, "TikTok 账号 "+TikTokIdentity.username(username)+" 无公开作品，作品数量为 0，任务已完成");
+        if (enough(previous, options, target)) return new Result(List.of(), true, "已达到目标条数");
         if (page().has("This account is private", "此账号为私密账号", "这是私密账号")) {
             throw new IllegalStateException("TikTok 账号为私密账号，无法读取作品");
         }
@@ -474,6 +537,7 @@ public class TikTokCrawler implements AutoCloseable {
         tap(author); pause(500);
         try {
             TikTokUi profileUi = await(p -> !p.username().isBlank() && p.count("Followers", "粉丝") >= 0, "评论者主页", 30000);
+            profileUi = readyProfile(profileUi.username(),profileUi);
             Map<String, Object> profile = profileUi.profile(profileUi.username());
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("user_uid", TikTokIdentity.accountKey(profile.get("id").toString()));
@@ -551,10 +615,8 @@ public class TikTokCrawler implements AutoCloseable {
 
     private void openFirstVideo() throws Exception {
         String override=AndroidCollector.setting("TIKTOK_FIRST_VIDEO_ID","");
-        Predicate<Element> cover=n->!override.isBlank()?id(n,override):
-                id(n,"cover","video_cover","post_cover") || isGridCover(n)
-                || n.getAttribute("content-desc").matches("(?is).*(?:video|视频|播放).*\\d+.*") && bounds(n)[1]>height/4;
-        TikTokUi ui=await(p->p.nodes().stream().anyMatch(cover),"主页第一条作品");
+        Predicate<Element> cover=n->!override.isBlank()?id(n,override):postCover(n);
+        TikTokUi ui=await(p->ownPostsSelected(p) && p.nodes().stream().anyMatch(cover),"主页第一条作品");
         Element first=ui.nodes().stream().filter(cover)
                 .sorted(Comparator.comparingInt((Element n)->bounds(n)[1]).thenComparingInt(n->bounds(n)[0])).findFirst().orElseThrow();
         tap(first); pause(400);
