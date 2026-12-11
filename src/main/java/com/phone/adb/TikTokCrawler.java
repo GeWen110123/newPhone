@@ -8,8 +8,6 @@ import io.appium.java_client.MobileElement;
 import io.appium.java_client.android.AndroidDriver;
 import org.w3c.dom.Element;
 
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
@@ -319,7 +317,13 @@ public class TikTokCrawler implements AutoCloseable {
             if (link.isBlank() || link.equals(previousClipboard)) {
                 throw new IllegalStateException("复制链接未确认更新，停止以避免沿用上一条视频 ID");
             }
-            String canonical = TikTokUi.videoId(link).isEmpty() ? resolveLink(link) : link;
+            String canonical;
+            try {
+                canonical = TikTokUi.videoId(link).isEmpty() ? device.resolveShareLink(link) : link;
+            } catch(Exception error) {
+                if(error instanceof InterruptedException || Thread.currentThread().isInterrupted())throw error;
+                throw new IllegalStateException("确认作品 ID 失败：TikTok 分享短链接解析异常（模拟器设备网络）："+error.getMessage(),error);
+            }
             String id = TikTokUi.videoId(canonical);
             if (id.isEmpty()) throw new IllegalStateException("未从 TikTok 作品分享链接确认视频 ID");
             requireVideoOwner(canonical, expectedAuthor);
@@ -343,28 +347,6 @@ public class TikTokCrawler implements AutoCloseable {
         Matcher data = Pattern.compile("data=\"([^\"]*)\"", Pattern.DOTALL).matcher(result);
         if (!data.find()) throw new IllegalStateException("无法读取剪贴板，请确认 Appium Settings 已安装");
         return new String(Base64.getMimeDecoder().decode(data.group(1)), java.nio.charset.StandardCharsets.UTF_8);
-    }
-
-    static String resolveLink(String text) throws Exception {
-        Matcher url = Pattern.compile("https://[^\\s]+", Pattern.CASE_INSENSITIVE).matcher(text);
-        if (!url.find()) return "";
-        URI uri = URI.create(url.group());
-        for (int i = 0; i < 5; i++) {
-            String host = uri.getHost();
-            if (host == null || !(host.equals("tiktok.com") || host.endsWith(".tiktok.com")) || !"https".equals(uri.getScheme())) {
-                throw new IllegalArgumentException("作品链接不是 TikTok HTTPS 地址");
-            }
-            if (!TikTokUi.videoId(uri.toString()).isEmpty()) return uri.toString();
-            HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
-            connection.setInstanceFollowRedirects(false); connection.setConnectTimeout(8000); connection.setReadTimeout(8000);
-            try {
-                int status = connection.getResponseCode();
-                String location = connection.getHeaderField("Location");
-                if (status < 300 || status >= 400 || location == null) return uri.toString();
-                uri = uri.resolve(location);
-            } finally { connection.disconnect(); }
-        }
-        return uri.toString();
     }
 
     private void collectComments(Map<String, Object> video, String rawId, TikTokStorageService storage, String username) throws Exception {

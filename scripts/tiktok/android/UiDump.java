@@ -15,11 +15,18 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import android.util.Base64;
 import android.view.accessibility.AccessibilityEvent;
+import java.net.URI;
+import java.net.HttpURLConnection;
+import java.util.regex.Pattern;
 
 /** Short-lived shell UI dump. Reads the live hierarchy without waiting for the video feed to idle. */
 public final class UiDump {
     static int count;
     public static void main(String[] args) throws Exception {
+        if(args.length==2 && "--resolve-link".equals(args[0])) {
+            respondLink(new String(Base64.decode(args[1],Base64.DEFAULT),"UTF-8"),10000);
+            return;
+        }
         boolean streaming = args.length == 1 && args[0].startsWith("--stream:");
         if (!streaming && (args.length != 1 || !args[0].startsWith("/sdcard/phone_tiktok_ui_") || !args[0].endsWith(".xml"))) {
             throw new IllegalArgumentException("Expected a TikTok temporary UI output path");
@@ -44,6 +51,10 @@ public final class UiDump {
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
                 String command;
                 while ((command = input.readLine()) != null && !"QUIT".equals(command)) {
+                    if (command.startsWith("RESOLVE_LINK:")) {
+                        respondLink(new String(Base64.decode(command.substring(13),Base64.DEFAULT),"UTF-8"),25000);
+                        continue;
+                    }
                     if (!"SOURCE".equals(command)) continue;
                     try {
                         byte[] xml = dump(ui);
@@ -60,6 +71,42 @@ public final class UiDump {
         }
         System.out.println("TIKTOK_UI_DUMP_OK");
         System.exit(0);
+    }
+
+    /** Use the emulator's network, so the collecting server only needs ADB connectivity. */
+    static void respondLink(String link,int timeoutMillis) throws Exception {
+        try {
+            String resolved=resolveLink(link,timeoutMillis);
+            System.out.println("TIKTOK_LINK:"+Base64.encodeToString(resolved.getBytes("UTF-8"),Base64.NO_WRAP));
+        } catch(Exception error) {
+            String detail=error.getClass().getSimpleName()+": "+error.getMessage();
+            System.out.println("TIKTOK_LINK_ERROR:"+Base64.encodeToString(detail.getBytes("UTF-8"),Base64.NO_WRAP));
+        }
+        System.out.flush();
+    }
+    static String resolveLink(String text,int timeoutMillis) throws Exception {
+        java.util.regex.Matcher match=Pattern.compile("https://[^\\s]+",Pattern.CASE_INSENSITIVE).matcher(text);
+        if(!match.find())throw new IllegalArgumentException("No HTTPS TikTok link");
+        URI uri=URI.create(match.group());
+        long deadline=System.nanoTime()+timeoutMillis*1000000L;
+        for(int hop=0;hop<6;hop++) {
+            String host=uri.getHost();
+            if(host==null || !(host.equals("tiktok.com") || host.endsWith(".tiktok.com")) || !"https".equals(uri.getScheme()) || uri.getUserInfo()!=null)
+                throw new IllegalArgumentException("Redirect is not TikTok HTTPS");
+            if(Pattern.compile("/(?:video|photo)/[0-9]{10,30}(?:[/?#]|$)").matcher(uri.toString()).find())return uri.toString();
+            int remaining=(int)((deadline-System.nanoTime())/1000000L);
+            if(remaining<=0)throw new java.net.SocketTimeoutException("Device share-link resolution timed out");
+            HttpURLConnection connection=(HttpURLConnection)uri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);
+            int timeout=Math.max(1,Math.min(8000,remaining/2));
+            connection.setConnectTimeout(timeout);connection.setReadTimeout(timeout);
+            try {
+                int status=connection.getResponseCode();String location=connection.getHeaderField("Location");
+                if(!(status==301 || status==302 || status==303 || status==307 || status==308) || location==null)return uri.toString();
+                uri=uri.resolve(location);
+            } finally {connection.disconnect();}
+        }
+        throw new IllegalStateException("Too many TikTok share-link redirects");
     }
     static byte[] dump(UiAutomation ui) throws Exception {
             count = 0;
