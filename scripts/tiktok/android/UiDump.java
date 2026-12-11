@@ -28,6 +28,7 @@ public final class UiDump {
     static long touchDown;
     static float seekX,seekY;
     public static void main(String[] args) throws Exception {
+        if(args.length==2 && "--profile-html".equals(args[0])) {respondProfile(args[1]);return;}
         if(args.length==2 && "--resolve-link".equals(args[0])) {
             respondLink(new String(Base64.decode(args[1],Base64.DEFAULT),"UTF-8"),10000);
             return;
@@ -56,6 +57,18 @@ public final class UiDump {
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
                 String command;
                 while ((command = input.readLine()) != null && !"QUIT".equals(command)) {
+                    if(command.startsWith("PROFILE_HTML:")) {respondProfile(command.substring(13));continue;}
+                    if("GRID_SCROLL_FORWARD".equals(command) || "GRID_SCROLL_BACKWARD".equals(command)) {
+                        try {
+                            AccessibilityNodeInfo root=ui.getRootInActiveWindow(),grid=null;
+                            try {
+                                if(root==null || !tiktok(root))throw new IllegalStateException("Not a TikTok profile");
+                                Rect box=new Rect();root.getBoundsInScreen(box);grid=findGrid(root,box.width(),box.height());
+                                System.out.println("TIKTOK_GRID_SCROLL:"+(grid==null?"unsupported":grid.performAction("GRID_SCROLL_FORWARD".equals(command)?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)));
+                            }finally{if(grid!=null)grid.recycle();if(root!=null)root.recycle();}
+                        }catch(Exception error){System.out.println("TIKTOK_UI_ERROR:"+error.getClass().getSimpleName()+":"+error.getMessage());}
+                        System.out.flush();continue;
+                    }
                     if("SEEK_HOLD".equals(command) || "SEEK_RELEASE".equals(command)) {
                         try {
                             if("SEEK_HOLD".equals(command)) {
@@ -119,6 +132,63 @@ public final class UiDump {
     static void inject(UiAutomation ui,int action,float x,float y) {
         MotionEvent event=MotionEvent.obtain(touchDown,SystemClock.uptimeMillis(),action,x,y,0);event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try{if(!ui.injectInputEvent(event,true))throw new IllegalStateException("Seek touch injection failed");}finally{event.recycle();}
+    }
+
+    static AccessibilityNodeInfo findGrid(AccessibilityNodeInfo node,int width,int height) {
+        for(int i=0;i<node.getChildCount();i++) {
+            AccessibilityNodeInfo child=node.getChild(i);if(child==null)continue;
+            try{AccessibilityNodeInfo found=findGrid(child,width,height);if(found!=null)return found;}finally{child.recycle();}
+        }
+        String type=value(node.getClassName());
+        return node.isVisibleToUser() && (type.contains("RecyclerView") || type.contains("GridView")) && hasCover(node,width,height)
+                ?AccessibilityNodeInfo.obtain(node):null;
+    }
+    static boolean hasCover(AccessibilityNodeInfo node,int width,int height) {
+        Rect box=new Rect();node.getBoundsInScreen(box);
+        if(node.isVisibleToUser() && value(node.getViewIdResourceName()).matches(".*:id/(?:cover|video_cover|post_cover)$"))return true;
+        if(node.isVisibleToUser() && value(node.getClassName()).contains("ImageView") && box.width()>=width/5
+                && box.width()<=width/2 && box.height()>=box.width() && box.height()<=box.width()*2 && box.top>height/4)return true;
+        for(int i=0;i<node.getChildCount();i++) {
+            AccessibilityNodeInfo child=node.getChild(i);if(child==null)continue;
+            try{if(hasCover(child,width,height))return true;}finally{child.recycle();}
+        }
+        return false;
+    }
+    static void respondProfile(String username) throws Exception {
+        try{System.out.println("TIKTOK_PROFILE_HTML:"+Base64.encodeToString(profileHtml(username).getBytes("UTF-8"),Base64.NO_WRAP));}
+        catch(Exception error){System.out.println("TIKTOK_PROFILE_ERROR:"+Base64.encodeToString((error.getClass().getSimpleName()+": "+error.getMessage()).getBytes("UTF-8"),Base64.NO_WRAP));}
+        System.out.flush();
+    }
+    static String profileHtml(String username) throws Exception {
+        if(!username.matches("[A-Za-z0-9_.]{1,24}"))throw new IllegalArgumentException("Invalid TikTok username");
+        URI uri=URI.create("https://www.tiktok.com/@"+username);
+        long deadline=System.nanoTime()+20000000000L;
+        for(int hop=0;hop<5;hop++) {
+            String host=uri.getHost();
+            if(host==null || !(host.equals("tiktok.com") || host.endsWith(".tiktok.com")) || !"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getPort()!=-1 && uri.getPort()!=443)
+                throw new IllegalArgumentException("Profile redirect is not TikTok HTTPS");
+            int remaining=(int)((deadline-System.nanoTime())/1000000L);
+            if(remaining<=0)throw new java.net.SocketTimeoutException("Profile request timed out");
+            HttpURLConnection connection=(HttpURLConnection)uri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(Math.min(6000,remaining));connection.setReadTimeout(Math.min(6000,remaining));
+            connection.setRequestProperty("User-Agent","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            connection.setRequestProperty("Accept","text/html");connection.setRequestProperty("Accept-Language","en-US,en;q=0.9");connection.setRequestProperty("Accept-Encoding","identity");
+            try {
+                int status=connection.getResponseCode();String location=connection.getHeaderField("Location");
+                if(status>=300 && status<400 && location!=null){uri=uri.resolve(location);continue;}
+                if(status!=200)throw new java.io.IOException("Profile HTTP "+status);
+                try(java.io.InputStream input=connection.getInputStream();ByteArrayOutputStream body=new ByteArrayOutputStream()) {
+                    byte[] buffer=new byte[8192];int length;
+                    while((length=input.read(buffer))!=-1) {
+                        if(System.nanoTime()>deadline)throw new java.net.SocketTimeoutException("Profile body timed out");
+                        if(body.size()+length>4*1024*1024)throw new java.io.IOException("Profile HTML exceeds 4 MiB");
+                        body.write(buffer,0,length);
+                    }
+                    return body.toString("UTF-8");
+                }
+            }finally{connection.disconnect();}
+        }
+        throw new IllegalStateException("Too many profile redirects");
     }
 
     /** Use the emulator's network, so the collecting server only needs ADB connectivity. */
@@ -198,6 +268,10 @@ public final class UiDump {
         attr(xml,"bounds","["+bounds.left+","+bounds.top+"]["+bounds.right+","+bounds.bottom+"]");
         AccessibilityNodeInfo.RangeInfo range=n.getRangeInfo();
         if(range!=null){attr(xml,"range-min",range.getMin());attr(xml,"range-max",range.getMax());attr(xml,"range-current",range.getCurrent());attr(xml,"range-type",range.getType());}
+        AccessibilityNodeInfo.CollectionInfo collection=n.getCollectionInfo();
+        if(collection!=null){attr(xml,"collection-rows",collection.getRowCount());attr(xml,"collection-columns",collection.getColumnCount());}
+        AccessibilityNodeInfo.CollectionItemInfo item=n.getCollectionItemInfo();
+        if(item!=null){attr(xml,"item-row",item.getRowIndex());attr(xml,"item-column",item.getColumnIndex());attr(xml,"item-row-span",item.getRowSpan());attr(xml,"item-column-span",item.getColumnSpan());}
         for (int i=0;i<n.getChildCount();i++) {
             AccessibilityNodeInfo child=n.getChild(i);
             if(child!=null) try { if(child.isVisibleToUser()) node(xml,child,i,depth+1); } finally { child.recycle(); }

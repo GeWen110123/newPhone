@@ -107,6 +107,57 @@ class TikTokCrawlerTest {
         assertTrue(device.closed);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings={"web","grid"})
+    void exactProfileCountCompletesAnAlreadyCollectedFivePostAccount(String source) throws Exception {
+        var device=new FixtureDevice(){
+            @Override public String profileHtml(String username){return source.equals("web")?TikTokWorksCountTest.html(username,"\"statsV2\":{\"videoCount\":\"5\"}"):"<html>Please wait... SlardarWAF</html>";}
+            @Override public Boolean scrollProfileGrid(boolean forward){return false;}
+            @Override public String source(){
+                if(!source.equals("grid") || !stage.equals("profile"))return super.source();
+                StringBuilder xml=new StringBuilder("<hierarchy><n text='@same.user'/><n text='粉丝 12'/><n text='关注 3'/><n class='android.widget.GridView'>");
+                for(int i=0;i<5;i++){int x=i%3*300,y=600+i/3*400;xml.append("<n resource-id='app:id/cover' bounds='[").append(x).append(',').append(y).append("][").append(x+300).append(',').append(y+400).append("]'/>");}
+                return xml.append("</n></hierarchy>").toString();
+            }
+        };
+        System.setProperty("TIKTOK_WORKS_COUNT_SCROLL_WAIT_MS","0");
+        var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
+        for(int i=0;i<5;i++){var row=new Video();row.setUid("tiktok:"+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
+        when(storage.videos("same.user")).thenReturn(saved);
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var profile=crawler.account("same.user");assertEquals("5",profile.get("works_count"));assertEquals(source.equals("web")?"device_web_profile":"adb_complete_single_page_grid",profile.get("works_count_source"));
+            assertTrue(crawler.videos("same.user","评论",profile,storage).complete());
+            assertFalse(device.commands.contains(List.of("input","tap","150","800")),"Five already completed posts need no sixth post attempt");
+        }finally{System.clearProperty("TIKTOK_WORKS_COUNT_SCROLL_WAIT_MS");}
+    }
+
+    @Test void returningToTheProfileAfterTheFifthPostRecountsAndFinishesInsteadOfTimingOut() throws Exception {
+        var device=new FixtureDevice(){
+            @Override public String source(){String previous=stage;if(videoIndex>=5)stage="profile";try{return super.source();}finally{stage=previous;}}
+            @Override public String profileHtml(String username){return TikTokWorksCountTest.html(username,"\"stats\":{\"videoCount\":5}");}
+        };
+        device.stage="profile";
+        var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call->List.copyOf(saved));
+        doAnswer(call->{Map<String,Object> data=call.getArgument(2);var row=new Video();row.setUid(data.get("uid").toString());row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(data));saved.add(row);return null;}).when(storage).saveVideo(anyString(),anyString(),anyMap());
+        var profile=new LinkedHashMap<String,Object>();profile.put("works_count","-1");
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var result=crawler.videos("same.user","评论",profile,storage);
+            assertTrue(result.complete());assertEquals(5,saved.size());assertEquals("5",profile.get("works_count"));
+            verify(storage).saveAccount(anyString(),eq("same.user"),argThat(info->"5".equals(info.get("works_count"))));
+        }
+    }
+
+    @Test void unlimitedBatchCollectsTheKnownTargetBeyondTenPosts() throws Exception {
+        System.setProperty("TIKTOK_BATCH_MAX_VIDEOS","0");var device=new FixtureDevice();device.stage="profile";
+        var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call->List.copyOf(saved));
+        doAnswer(call->{Map<String,Object> data=call.getArgument(2);var row=new Video();row.setUid(data.get("uid").toString());row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(data));saved.add(row);return null;}).when(storage).saveVideo(anyString(),anyString(),anyMap());
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            assertTrue(crawler.videos("same.user","评论",Map.of("works_count","12"),storage).complete());assertEquals(12,saved.size());
+        }
+    }
+
     @Test void zeroCommentVideoIgnoresOldCheckpointAndWritesOnlyFinalResult() throws Exception {
         var device = new FixtureDevice(); device.stage = "profile";
         TikTokStorageService storage = mock(TikTokStorageService.class);

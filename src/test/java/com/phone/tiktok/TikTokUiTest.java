@@ -55,6 +55,11 @@ class TikTokUiTest {
         assertEquals("-1", ui.profile("some.user").get("works_count"));
     }
 
+    @Test void roundedPostCountersAreNotExactTotals() {
+        var ui=new TikTokUi("<hierarchy><n text='@same.user'/><n text='粉丝 12'/><n text='关注 3'/><n text='Posts 1.2K'/></hierarchy>");
+        assertEquals("1200",ui.profile("same.user").get("works_count"));assertEquals(false,ui.profile("same.user").get("works_count_exact"));
+    }
+
     @Test void repostsEmptyStateNeverClaimsTheAccountHasZeroAuthoredWorks() {
         var ui=new TikTokUi("<hierarchy><n text='@same.user'/><n text='粉丝 12'/><n text='关注 3'/>"
                 +"<n content-desc='Reposted videos' selected='true'/><n text='No videos yet'/></hierarchy>");

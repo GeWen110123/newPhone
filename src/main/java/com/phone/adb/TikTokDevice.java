@@ -23,6 +23,8 @@ interface TikTokDevice extends AutoCloseable {
     default String resolveShareLink(String text) throws Exception { throw new UnsupportedOperationException("设备传输未实现分享链接解析"); }
     default String holdSeekStart() throws Exception { return null; }
     default void releaseSeek() throws Exception { }
+    default String profileHtml(String username) throws Exception { throw new UnsupportedOperationException("设备传输未实现主页统计读取"); }
+    default Boolean scrollProfileGrid(boolean forward) throws Exception { return null; }
     int width();
     int height();
     default void resetUi() { }
@@ -113,6 +115,7 @@ interface TikTokDevice extends AutoCloseable {
                 if (line.startsWith(prefix)) return line;
                 if (line.startsWith("TIKTOK_UI_ERROR:")) throw new IOException(line);
                 if (line.startsWith("TIKTOK_LINK_ERROR:")) throw new IOException(new String(Base64.getDecoder().decode(line.substring(18)),StandardCharsets.UTF_8));
+                if (line.startsWith("TIKTOK_PROFILE_ERROR:")) throw new IOException(new String(Base64.getDecoder().decode(line.substring(21)),StandardCharsets.UTF_8));
             }
             throw new IOException("TikTok 页面读取超时");
         }
@@ -131,6 +134,27 @@ interface TikTokDevice extends AutoCloseable {
         @Override public synchronized void releaseSeek() throws Exception {
             if(uiProcess==null || !uiProcess.isAlive())return;
             uiInput.write("SEEK_RELEASE\n");uiInput.flush();response("TIKTOK_SEEK_RELEASED");
+        }
+        @Override public synchronized String profileHtml(String username) throws Exception {
+            username=TikTokIdentity.username(username);
+            if(uiProcess==null || !uiProcess.isAlive())startUi();
+            uiInput.write("PROFILE_HTML:"+username+"\n");uiInput.flush();
+            return new String(Base64.getDecoder().decode(response("TIKTOK_PROFILE_HTML:",30).substring(20)),StandardCharsets.UTF_8);
+        }
+        @Override public synchronized Boolean scrollProfileGrid(boolean forward) throws Exception {
+            if(uiProcess==null || !uiProcess.isAlive())startUi();
+            uiInput.write(forward?"GRID_SCROLL_FORWARD\n":"GRID_SCROLL_BACKWARD\n");uiInput.flush();
+            String value=response("TIKTOK_GRID_SCROLL:").substring(19);
+            return "unsupported".equals(value)?null:Boolean.valueOf(value);
+        }
+        String profileHtmlStandalone(String username) throws Exception {
+            String result=shell("env","CLASSPATH=/data/local/tmp/phone-tiktok-ui-v1.jar","app_process","/system/bin",
+                    "com.phone.tiktok.UiDump","--profile-html",TikTokIdentity.username(username));
+            for(String line:result.split("\\R")) {
+                if(line.startsWith("TIKTOK_PROFILE_HTML:"))return new String(Base64.getDecoder().decode(line.substring(20)),StandardCharsets.UTF_8);
+                if(line.startsWith("TIKTOK_PROFILE_ERROR:"))throw new IOException(new String(Base64.getDecoder().decode(line.substring(21)),StandardCharsets.UTF_8));
+            }
+            throw new IOException("设备未返回主页统计数据");
         }
         String resolveShareLinkStandalone(String text) throws Exception {
             String result=shell("env","CLASSPATH=/data/local/tmp/phone-tiktok-ui-v1.jar","app_process","/system/bin",
@@ -203,6 +227,7 @@ interface TikTokDevice extends AutoCloseable {
             // Standalone helper never attaches UiAutomation, preserving the Appium session.
             try(var device=new Adb(serial)) {return device.resolveShareLinkStandalone(text);}
         }
+        @Override public String profileHtml(String username) throws Exception {try(var device=new Adb(serial)){return device.profileHtmlStandalone(username);}}
         public byte[] screenshot() { return driver.getScreenshotAs(OutputType.BYTES); }
         public int width() { return driver.manage().window().getSize().width; }
         public int height() { return driver.manage().window().getSize().height; }
