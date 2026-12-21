@@ -48,15 +48,21 @@ class EmulatorCollectionSmokeTest {
     @TempDir Path output;
 
     @Test void isolatedDeviceRoutingUsesTheSamePortForAppiumAndAdb() {
-        var connection = new AndroidCollector(Map.of("DOUYIN_ADB_PATH", "F:/D3 SDK/adb.exe",
-                "DOUYIN_ADB_PORT", "5068", "DOUYIN_APPIUM_SYSTEM_PORT", "8268"));
-        assertEquals(List.of("F:/D3 SDK/adb.exe", "-H", "localhost", "-P", "5068", "-s", SERIAL, "get-state"),
-                connection.adb("-s", SERIAL, "get-state").command());
-        var caps = connection.capabilities(SERIAL);
-        assertEquals(5068, caps.getCapability("appium:adbPort"));
-        assertEquals(8268, caps.getCapability("appium:systemPort"));
-        assertEquals(SERIAL, caps.getCapability("appium:udid"));
-        assertEquals(true, caps.getCapability("appium:noReset"));
+        String previousPort = System.getProperty("ADB_SERVER_PORT");
+        try {
+            System.setProperty("ADB_SERVER_PORT", "5068");
+            var connection = new AndroidCollector(List.of("F:/D3 SDK/adb.exe", "-P", "5068"));
+            assertEquals(List.of("F:/D3 SDK/adb.exe", "-P", "5068", "-s", SERIAL, "get-state"),
+                    connection.adb("-s", SERIAL, "get-state").command());
+            var caps = connection.capabilities(SERIAL);
+            assertEquals(5068, caps.getCapability("adbPort"));
+            assertEquals(SERIAL, caps.getCapability("udid"));
+            assertEquals(true, caps.getCapability("noReset"));
+            assertEquals(true, caps.getCapability("suppressKillServer"));
+        } finally {
+            if (previousPort == null) System.clearProperty("ADB_SERVER_PORT");
+            else System.setProperty("ADB_SERVER_PORT", previousPort);
+        }
     }
 
     @Test void collectsThreeSyntheticCommentsCheckpointsAndUpsertsVideo() throws Exception {
