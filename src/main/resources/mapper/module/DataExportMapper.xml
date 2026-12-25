@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.phone.module.mapper.DataExportMapper">
+    <select id="selectAccounts" resultMap="com.phone.module.mapper.AccountMapper.AccountResult">
+        <include refid="com.phone.module.mapper.AccountMapper.selectAccountVo"/>
+        where douyin_id = #{douyinId} order by id
+    </select>
+    <select id="selectVideos" resultMap="com.phone.module.mapper.VideoMapper.VideoResult">
+        <include refid="com.phone.module.mapper.VideoMapper.selectVideoVo"/>
+        <choose>
+            <when test="douyinId != null">where douyin_id = #{douyinId}</when>
+            <otherwise>where address = #{address}</otherwise>
+        </choose>
+        order by id
+    </select>
+    <select id="selectAddressVideos" resultMap="com.phone.module.mapper.AddressVideoMapper.AddressVideoResult">
+        <include refid="com.phone.module.mapper.AddressVideoMapper.selectAddressVideoVo"/>
+        <choose>
+            <when test="douyinId != null">where douyin_id = #{douyinId}</when>
+            <otherwise>where address = #{address}</otherwise>
+        </choose>
+        order by create_time, uid, address
+    </select>
+    <select id="selectInteractions" resultMap="com.phone.module.mapper.AccountContentMapper.AccountContentResult">
+        <include refid="com.phone.module.mapper.AccountContentMapper.selectAccountContentVo"/>
+        where douyin_id = #{douyinId} or account_name = #{douyinId} order by id
+    </select>
+    <select id="selectAddressInteractions" resultMap="com.phone.module.mapper.AddressAccountContentMapper.AddressAccountContentResult">
+        <include refid="com.phone.module.mapper.AddressAccountContentMapper.selectAddressAccountContentVo"/>
+        <choose>
+            <when test="douyinId != null">where douyin_id = #{douyinId} or account_name = #{douyinId}</when>
+            <otherwise>
+                where a_v_id in (select uid from address_video where address = #{address}
+                                 union select uid from video where address = #{address})
+            </otherwise>
+        </choose>
+        order by id
+    </select>
+    <select id="selectComments" resultMap="com.phone.module.mapper.CommentMapper.CommentResult">
+        <include refid="com.phone.module.mapper.CommentMapper.selectCommentVo"/>
+        <choose>
+            <when test="douyinId != null">
+                where user_douyin = #{douyinId} or user_uid = #{douyinId}
+                   or uid in (select uid from video where douyin_id = #{douyinId}
+                              union select uid from address_video where douyin_id = #{douyinId})
+            </when>
+            <otherwise>
+                where uid in (select uid from address_video where address = #{address}
+                              union select uid from video where address = #{address})
+            </otherwise>
+        </choose>
+        order by id
+    </select>
+    <select id="selectFollowing" resultMap="com.phone.module.mapper.AccountContentMapper.AccountContentResult">
+        select * from account_follow_user where douyin_id = #{douyinId} or v_uid = #{douyinId} order by id
+    </select>
+    <select id="selectFans" resultMap="com.phone.module.mapper.AccountContentMapper.AccountContentResult">
+        select * from account_fans_user where douyin_id = #{douyinId} or v_uid = #{douyinId} order by id
+    </select>
+    <select id="selectIpHistory" resultMap="com.phone.module.mapper.AccountIpMapper.AccountIpResult">
+        <include refid="com.phone.module.mapper.AccountIpMapper.selectAccountIpVo"/>
+        where douyin_id = #{douyinId} order by id
+    </select>
+    <select id="selectPersona" resultMap="com.phone.module.mapper.AiPersonaProfileMapper.AiPersonaProfileResult">
+        <include refid="com.phone.module.mapper.AiPersonaProfileMapper.selectAiPersonaProfileVo"/>
+        where douyin_id = #{douyinId} limit 1
+    </select>
+</mapper>

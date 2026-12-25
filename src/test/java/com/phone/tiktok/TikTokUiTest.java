@@ -86,11 +86,6 @@ class TikTokUiTest {
         assertEquals("9", ui.profile("same.user").get("likes_count"));
     }
 
-    @Test void refusesVideosFromARecommendedDifferentPublisher() {
-        assertDoesNotThrow(() -> TikTokCrawler.requireVideoOwner("https://www.tiktok.com/@same.user/video/1234567890123456789", "same.user"));
-        assertThrows(IllegalStateException.class, () -> TikTokCrawler.requireVideoOwner("https://www.tiktok.com/@another/video/1234567890123456789", "same.user"));
-    }
-
     @Test void extractsCommentsWithoutMistakingReplyButtonsForBodies() {
         var ui = new TikTokUi("<hierarchy><row><n resource-id='com.zhiliaoapp.musically:id/user_name' text='用户甲'/>"
                 + "<n resource-id='com.zhiliaoapp.musically:id/comment_text' text='真实评论'/><n text='回复'/></row></hierarchy>");

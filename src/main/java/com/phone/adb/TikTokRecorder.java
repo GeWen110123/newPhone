@@ -47,7 +47,8 @@ final class TikTokRecorder {
         metadata.put("recording_from_start_confirmed",false);
         System.out.printf("[tiktok-recording-start] id=%s target=%d pageDuration=%d durationKnown=%s%n",id,seconds,duration,known);
         TikTokProgress.reportImportant("视频 "+id+"：开始录屏，目标="+seconds+" 秒，时长来源="+(known?"页面总时长":"15秒兜底"));
-        Path directory=TikTokPaths.videoDirectory(output,metadata.get("author").toString());
+        String author=Objects.toString(metadata.get("author"),"");
+        Path directory=TikTokPaths.videoDirectory(output,author.isBlank()?"unknown":author);
         String stamp = String.format("video_%03d_%d",((Number)metadata.get("video_index")).intValue(),System.currentTimeMillis());
         List<Path> parts = new ArrayList<>();
         double rawSeconds=0;

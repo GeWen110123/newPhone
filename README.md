@@ -27,6 +27,34 @@ DOUYIN_OUTPUT=D:/douyin_output
 
 初始化数据库：执行 `src/main/resources/db/phone.sql`。该文件沿用原项目已有表结构；新增或启用对应 Mapper 前，应同步补齐 `module` 采集链路所需的业务表结构。
 
+## 数据导出
+
+登录后可按人员或采集地址下载完整 ZIP，无需新增表或重新采集。接口使用表单参数或查询参数：
+
+| 接口 | 必填参数 | 导出范围 |
+| --- | --- | --- |
+| `POST /module/export/person` | `douyinId` | 指定人员的全部已采集资料 |
+| `POST /module/export/address` | `address` | 精确匹配该采集地址的全部视频、评论和关联人员资料 |
+
+导出包含原始视频文件、视频元数据、截图、评论原文件和数据库评论、个人信息（含历史快照）、IP 归属历史、AI 画像正文及生成状态、关注/粉丝原记录和已确认的互相关注关系。地址导出不会按发布者合并视频；关联人员包括发布者和已入库的地址评论人员，且会带出这些人员的完整已采集资料，不递归扩展其好友。
+
+ZIP 内 `persons/` 按人员分目录，`address/` 保存地址记录，`files/` 保存原始附件。`manifest.json` 提供人员目录、原始文件路径到 ZIP 路径的映射及附件状态。JSON 和文本均为 UTF-8；AI 正文另提供 Markdown。AI 尚未生成时保存 `null`，生成中或失败时保留原状态，不触发模型调用。
+
+附件仅从 `phone.profile`（`DOUYIN_OUTPUT`）读取，兼容 `/profile/` 路径、相对路径和输出目录内的绝对路径。缺失文件、尚无录屏、远程链接和输出目录外的路径会在清单中标明，不影响其他资料导出。导出先在临时磁盘完成打包，再传输下载，结束后清理临时 ZIP；视频不整体加载到内存。
+
+前端调用时沿用登录的 `Authorization` 请求头，并将响应按 Blob 下载。成功响应为 `application/zip`，文件名从 `Content-Disposition` 读取；参数为空或没有已采集数据时沿用项目 JSON 错误格式，`code` 分别为 `400` 或 `404`，此时不要保存为 ZIP。
+
+```powershell
+curl.exe -X POST "http://localhost:8099/module/export/person" -H "Authorization: Bearer <token>" --data-urlencode "douyinId=目标抖音号" -o person.zip
+curl.exe -X POST "http://localhost:8099/module/export/address" -H "Authorization: Bearer <token>" --data-urlencode "address=采集地址" -o address.zip
+```
+
+离线导出验证（真实 Mapper + H2 + 临时附件，解压核对文件和记录，并验证下载接口）：
+
+```powershell
+mvn -B -ntp "-Dphone.build.directory=target/export-verification" "-Dtest=DataExportTest" test
+```
+
 ## 构建与启动
 
 将 `JAVA_HOME` 指向 JDK 21，并将其 `bin` 目录加入 `PATH`。IntelliJ IDEA 的项目 SDK、语言级别和 Maven Runner JRE 均使用 JDK 21。

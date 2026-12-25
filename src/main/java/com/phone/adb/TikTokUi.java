@@ -203,7 +203,8 @@ public final class TikTokUi {
     }
 
     public static String videoId(String text) {
-        Matcher match = Pattern.compile("(?:/video/|/photo/|[?&]item_id=)([0-9]{10,30})").matcher(text == null ? "" : text);
+        Matcher match = Pattern.compile("(?:/video/|/photo/|/embed/|/v/|[?&](?:item_id|aweme_id|share_item_id)=)([0-9]{10,30})(?![0-9])",
+                Pattern.CASE_INSENSITIVE).matcher(text == null ? "" : text.replace("&amp;", "&"));
         return match.find() ? match.group(1) : "";
     }
 

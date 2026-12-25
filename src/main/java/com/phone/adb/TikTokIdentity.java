@@ -1,6 +1,7 @@
 package com.phone.adb;
 
 import java.util.Locale;
+import java.util.UUID;
 
 /** 旧表没有 platform 字段，用命名空间避免跨平台覆盖。 */
 public final class TikTokIdentity {
@@ -18,7 +19,9 @@ public final class TikTokIdentity {
     public static String accountKey(String username) { return "tiktok:" + username(username); }
 
     public static String videoKey(String id) {
-        if (id == null || !id.matches("[0-9]{10,30}")) throw new IllegalArgumentException("未确认 TikTok 视频 ID");
+        if (id == null || !id.matches("(?:[0-9]{10,30}|local-[a-f0-9]{32})")) throw new IllegalArgumentException("未确认 TikTok 视频 ID");
         return "tiktok:" + id;
     }
+
+    public static String localVideoId() { return "local-" + UUID.randomUUID().toString().replace("-", ""); }
 }

@@ -22,9 +22,15 @@ douyin_output/
 
 每条视频结束后保存本次最终评论 JSON，包含实际评论、`complete`、`collection_finished` 和停止原因；即使未采全，它也是已结束的结果文件，后续不会读取它续采。调试证据及验收记录位于 `videosDir/failures`、`videosDir/trace`、`videosDir/runs`。文件路径由 `TikTokPaths` 统一管理；原有抖音目录和文件不移动。
 
+分享链接的发布者与任务目标账号不一致，或未读取到发布者、完整链接时，仍采集当前作品，不跳过、不因此中断或暂停任务。支持从 `/video/`、`/photo/`、`/embed/`、`item_id` 等实际内容读取作品 ID，不再要求链接必须带发布者。
+
+复制链接未更新、短链接解析失败、平台 ID 缺失时，使用 `local-<UUID>` 本地采集编号继续录屏、评论、保存和下一条流程。`video_id_source=local_capture`、`platform_video_id` 为空，不能将本地编号视为真实平台 ID；读到实际 ID 时仍使用原 ID。本地编号只区分本次采集结果，无法据此跨任务确认同一平台作品。`source_author`、`share_url`、`video_id_error` 保留实际读取情况。
+
+普通步骤失败只记录 `collection_errors` 和 `collection_has_errors`，继续当前作品的后续步骤。例如截图失败仍录屏，录屏失败仍采评论，数据库暂时写入失败仍尝试写本地 `videosDir/capture_<编号>.json` 结果并处理下一条。任务状态 `2` 表示本轮流程结束，不等同于所有数据采集完整；结果和日志仍明确保留缺失、失败及未核验完整的状态。只有模拟器/ADB 离线、控制会话不可用等设备级故障或主动取消才中断并置状态 `3`。
+
 评论面板显示 `This creator turned off comments`、`Comments are disabled` 或“该作者已关闭评论”等提示时，直接按评论已关闭结束本次采集，保存当前实际结果（初次打开时为空），标记 `comments_disabled=true`、`comments_end_reason=comments_disabled`、`comments_complete=true` 和 `comment_collection_finished=true`，关闭面板继续下一条，不等待评论加载超时、不触发异常重启。原页面显示的评论计数保留，不以关闭评论推测历史评论总数。
 
-图片作品通过已校验发布者的 `/photo/作品ID` 链接或播放页专用 Photo 标识识别。所有 TikTok 作品统一按已获取的时长录屏，无法获取时长时固定录屏 15 秒；不检查是否播放或画面是否变化，不因静止画面重试。Android 因静止画面未继续输出帧而使文件明显短于目标时，用实际录屏的最后一帧补齐，再保存实测时长。元数据为 `recording_policy=tiktok_page_duration` 或 `tiktok_15_second_fallback`，`recording_motion_check=disabled`，并记录原始文件时长及是否补帧。完成后沿用现有评论与下一条作品流程。
+图片作品通过 `/photo/作品ID` 链接或播放页专用 Photo 标识识别。所有 TikTok 作品统一按已获取的时长录屏，无法获取时长时固定录屏 15 秒；不检查是否播放或画面是否变化，不因静止画面重试。Android 因静止画面未继续输出帧而使文件明显短于目标时，用实际录屏的最后一帧补齐，再保存实测时长。元数据为 `recording_policy=tiktok_page_duration` 或 `tiktok_15_second_fallback`，`recording_motion_check=disabled`，并记录原始文件时长及是否补帧。完成后沿用现有评论与下一条作品流程。
 
 旧版 TikTok 平铺文件的整理工具为 `scripts/tiktok/TikTokFileMigration.java`：`--stage` 只复制和校验，不改库；设备任务停止后，`--apply` 备份原记录并在事务中更新同一设备、同一账号的文件路径，确认没有遗漏和缺失文件。随后运行 `scripts/tiktok/Complete-StorageMigration.ps1 -ReportDirectory <迁移报告目录> -CollectorPid <已退出的采集进程ID>`，按校验清单移除旧路径别名，将无引用的旧测试文件移入项目 `target/tiktok-storage-archive/`。两步均不修改抖音文件。恢复任务时不加 `-CleanSample`，已结束视频的评论会直接跳过。
 
@@ -49,7 +55,7 @@ douyin_output/
 - 网页验证等待页、错误账号或缺失计数不记成 0；`1.2K` 等缩略值不用于完成判断。网格只统计自己的作品标签，按绝对行列位置去重；100 条及以内需两次确认末尾，没有绝对索引时只接受完整单屏且两次无法继续滚动的网格。统计后回到顶部开始采集。未核验到末尾或 101 条阈值时仍保留未知；即使总数未知或旧值更大，实际已保存 101 条有效结果也正常完成。自己的作品标签明确显示“No videos yet”时记录 0 并正常完成，不打开转发作品。
 - 数量查询只用于目标账号，评论者资料不会逐个触发网页查询或网格遍历。同一任务缓存计数；`TIKTOK_WORKS_COUNT_TIMEOUT_SECONDS=60` 保持原值，没有为大账号额外延长等待。`TIKTOK_BATCH_MAX_VIDEOS=0` 表示不额外按批次截断，沿用上述实际数量或 101 条的目标；正整数仍可限制单次条数，“前六条”独立生效且最多只采六条。达到目标数量即正常完成；末尾返回目标主页时重新核验，满足目标就完成，不再等待“作品数据加载”超时。
 - 按用户最新要求，每条视频的评论只采集一次，尽可能多获取，本次结束后直接进入下一条，不再补采该视频。不读取或写入跨任务续采断点。`comment_collection_finished` 表示本视频本次采集已结束；`comments_complete` 单独记录评论是否采全，两者分开。前六条的有效录屏和单次评论处理都结束后，任务即可完成，不受评论是否全部采完阻塞。
-- 采集过程中每 30 秒写入数据库和进度日志供查看，结束时保存本次全部实际评论，包括未取得完整主页资料的评论。列表到底、停滞、评论异常、达到上限或设备内存紧张都会记录真实停止原因并转入下一条；登录失效/人工验证等导致设备无法继续工作的情况仍明确中止。
+- 采集过程中每 30 秒尝试写入数据库和进度日志供查看，结束时保存本次全部实际评论，包括未取得完整主页资料的评论。列表到底、停滞、评论异常、达到上限或设备内存紧张都会记录真实停止原因并转入下一条。页面字段缺失、链接、截图、录屏、评论或写入错误均保留实际失败原因并继续后续步骤；不会把未读取到的数据伪造为成功结果。模拟器或 ADB 不可用以及主动取消才中断任务。
 - 连续访问人员主页会使当前 TikTok 应用缓存增长。每 10 次实际访问及视频切换前检查 Android Dalvik 已分配堆内存，默认达到 300 MB 时结束该视频评论本次采集（不是全量完成）。正常结束后直接滑动到下一条，不重启应用；只有内存达到阈值或评论页面恢复异常时才释放应用缓存并重新定位。只定位下一条作品，不重新打开已结束视频的评论。阈值配置为 `TIKTOK_COMMENT_MAX_HEAP_MB`。评论结束、切换下一条和必要的重启原因立即写入进度日志，不受普通进度的 30 秒限频影响。
 - `前六条` 之外的所有作品模式需要实际作品总数才能确认完成。地点、附近、综合视频、关注/粉丝名单尚未适配，提交会明确失败。
 
@@ -82,9 +88,15 @@ douyin_output/
 
 设备选择 `192.168.0.27:5555`，任务类型包含“地址”，目标填写 `SENSO-JI`；系统保存为 `tiktok:place:SENSO-JI`。也可用 `Tokyo|SENSO-JI` 区分任务名称，搜索使用最后一段。地点与账号分开命名，沿用原有 `account`、`address_video`、`comment` 表，不新增业务表，不修改抖音采集实现。
 
-先进入 Places 搜索并核对详情页名称，再保存地址、分类、评分、评价总数及截图。Reviews 保存地点评价，Posts 才是地点作品；Activities 数量、评价数量、Reviews 图片均不作为作品总数。页面没有显示 Posts 总数时保留未知值，累计采集达到 101 条时记录为 101，并标记上限。没有确认目标或列表末尾时保留实际结果，不能误报全量完成。
+地址入口使用搜索的 **Top** 视频结果：搜索 `SENSO-JI` → 选择 Top → 打开视频 → 核对视频内实际地址标签 → 点击匹配的地址栏 → 再核对详情名称及资料。不会再通过 Places 搜索卡片进入详情。标题、文案或搜索词相同不能代替地址栏核验；地址不符、没有地址标签、跳转到其他地点或详情没有资料时，返回 Top 继续检查其他视频。缩略图没有无障碍节点时，只在已确认查询词及 Top 分类的两列视频区域探测，进入视频后仍核验地址标签。
 
-Posts 中每条作品仍校验地点标签，并从分享链接确认真实作品 ID 和发布者；复用 TikTok 的发布者主页、录屏、评论和评论者资料流程。视频及评论关联 `address_video`，不会写入该地点名下的人员视频表。每条评论单次采集结束后保存实际结果，不补采已结束的评论。`TIKTOK_LOCATION_MAX_POSTS` 默认 101，`TIKTOK_LOCATION_REVIEW_LIMIT` 默认 2000；可降低数值开展单项测试，限额结束不代表平台所有数据都已采全。
+视频地址栏兼容 `lyg`、`sbh` 等实际控件和 `SENSO-JI · View` 展示形式，并点击其可点击父容器。确认地址详情后保存地址、分类、评分、评价总数及截图，`location_entry_source=top_video_location`、`matched_video_location`、`top_candidates_checked` 记录入口依据；已在正确视频或详情页时可以直接复用。Reviews 保存地点评价，Posts 才是地点作品；Activities 数量、评价数量、Reviews 图片均不作为作品总数。页面没有显示 Posts 总数时保留未知值，只有确认播放列表结束后才记录本轮实际见到的作品数，不再套用人员任务的 101 条上限。
+
+地址评论从 Reviews 区域的 View all（`lfz`）进入全部评价列表，逐条读取并展开正文；不会点击 Activities 的 View all，也不会把地址页的几条预览评价当成全部评价。读取不到、网络错误或页面加载失败时保存实际结果和原因，返回上一层地址页，继续进入 Posts。
+
+视频从 Posts 网格打开，沿用发布者资料、录屏、视频评论和评论者资料流程，每条结束后持续向下进入下一条。进入 Posts 后按该地点播放列表采集，不因某条视频没有地址标签就提前退出；`location_membership_source=location_posts_feed` 与 `video_location_matches` 分别记录来源和标签匹配情况。视频及视频评论关联 `address_video`，Reviews 则保存在地点资料和独立评价 JSON 中。每条视频评论单次采集结束后保存实际结果，不补采已结束的评论。
+
+`TIKTOK_LOCATION_MAX_POSTS` 与 `TIKTOK_LOCATION_REVIEW_LIMIT` 默认均为 `0`，表示持续获取至列表结束，无 101 条或 2000 条默认限制；正值仅用于显式采样。返回地点 Posts 列表、明确结束提示或播放列表循环会记录实际结束原因；连续切换后画面仍未前进时记录 `navigation_stalled`，不把导航停滞、采样结束或未读到的数据伪报为全部完成。
 
 文件仍位于 `douyin_output/tiktok/` 的五个分类目录：地点截图在 `images`，地点评价 JSON 在 `videosDir`，录屏在 `video/<发布者>/`。长录屏按各段独立时间轴解码并统一帧率后合并，避免 Android 原片和补齐片段的时间基准不同导致成片变短；页面时长已知时按该值录制，未知时使用 15 秒，不检查画面是否播放。
 
@@ -94,7 +106,7 @@ Posts 中每条作品仍校验地点标签，并从分享链接确认真实作�
 
 主服务器上安装 JDK 21、ADB platform-tools、FFmpeg/ffprobe，沿用项目数据库和 Redis 凭据，不把密码写入示例。服务器只连接 `192.168.0.27:5555`，不启动本地模拟器，不需要连接本机 5037，也不需要远程 Appium。
 
-192.168.0.61 无需访问 TikTok 外网。分享短链接通过 ADB 发到 0.27 的模拟器，使用模拟器网络解析跳转后返回真实作品链接；服务端不再自行请求 TikTok 短链。每次跳转只接受 TikTok HTTPS 地址，返回后仍校验目标账号和作品 ID。默认 ADB 模式复用页面读取连接；可选 Appium 模式使用不连接 UiAutomation 的独立设备命令，避免抢占 Appium 会话。设备端解析失败时，日志明确标注“确认作品 ID 失败：分享短链接解析异常（模拟器设备网络）”，不再只有裸露的连接超时文字。
+192.168.0.61 无需访问 TikTok 外网。分享短链接通过 ADB 发到 0.27 的模拟器，使用模拟器网络解析跳转后返回真实作品链接；服务端不再自行请求 TikTok 短链。每次跳转只接受 TikTok HTTPS 地址，返回后仍确认真实作品 ID，发布者与任务账号不一致时继续采集当前作品。默认 ADB 模式复用页面读取连接；可选 Appium 模式使用不连接 UiAutomation 的独立设备命令，避免抢占 Appium 会话。设备端解析失败时，日志明确标注“确认作品 ID 失败：分享短链接解析异常（模拟器设备网络）”，不再只有裸露的连接超时文字。
 
 在 0.27 上保持 TikTok 蓝叠及桥进程运行；在 0.61 上先执行：
 
@@ -114,7 +126,9 @@ $env:JAVA_HOME='C:/Program Files/Java/jdk-21'
 & D:/apache-maven-3.8.1/bin/mvn.cmd -B -ntp '-Dphone.build.directory=target/tiktok-release' '-Dmaven.test.skip=true' package
 ```
 
-隔离测试 POM 复用生产源码和依赖，仅选择新增 TikTok 测试，不修改原 POM。原有 `EmulatorCollectionSmokeTest` 调用了不存在的构造方法，直接 `mvn test` 有既有编译问题，本轮未修改该文件。新增测试覆盖原抖音路由、平台默认值、原任务派发、主页封面按从上到下/从左到右排序、累计六条上限、不读取/不生成续采断点、评论异常继续下一条、已结束的部分评论不再获取、保留缺少人员资料的评论正文、分类文件路径、最终评论 JSON、真实 MyBatis 存储和同名数据隔离。2026-12-10 17:58 最新验证 45 项，44 通过，1 项实机条件测试默认跳过，发布包构建成功。
+可直接运行 `mvn test` 或使用隔离构建目录执行 `mvn -B -ntp "-Dphone.build.directory=target/tiktok-recovery" package`。测试覆盖原抖音路由、平台默认值、原任务派发、主页封面排序、累计六条上限、单次评论采集、真实 MyBatis 存储和同名数据隔离，也覆盖发布者/链接缺失、本地采集编号、截图/录屏/写入失败继续后续流程，以及设备断连仍中断。实机与媒体工具条件不满足的测试会明确跳过。
+
+地址入口的实机验证使用 `LiveTikTokLocationEntryTest`，显式设置 `TIKTOK_LOCATION_LIVE_TEST=true`、`TIKTOK_LOCATION_LIVE_FORCE_SEARCH=true` 后单独执行该测试。测试先取得共享设备租约，设备忙时跳过；结果只写本地 `target/tiktok-location-top-live/<时间>/`，包括 Top 搜索页、实际详情截图、UI XML、入口进度和资料 JSON。普通回归默认不会操作模拟器。
 
 已完成的独立实机验证：
 
