@@ -294,7 +294,8 @@ public class TikTokCrawler implements AutoCloseable {
                 boolean complete=enough(storage.videos(username),options,confirmedTarget);
                 return new Result(collected,complete,complete?"已返回目标主页并核验作品总数，目标作品已采集完成":"已返回目标主页，但尚未核验全部作品已完成");
             }
-            String rawId = currentVideoId(username);
+            // 分享链接只用于确认当前作品 ID，发布者名称差异不影响本次采集流程。
+            String rawId = currentVideo().id();
             if (!visited.add(rawId)) break;
             String key = TikTokIdentity.videoKey(rawId);
             Video old = saved.get(key);
@@ -375,12 +376,6 @@ public class TikTokCrawler implements AutoCloseable {
         new TikTokRecorder(device, serial, output).record(metadata, id);
     }
 
-    private String currentVideoId(String expectedAuthor) throws Exception {
-        VideoIdentity identity=currentVideo();
-        requireVideoOwner(identity.link(),expectedAuthor);
-        return identity.id();
-    }
-
     record VideoIdentity(String id,String author,String link,boolean photo) { }
     VideoIdentity currentVideo() throws Exception {
         String source = device.source();
@@ -452,13 +447,6 @@ public class TikTokCrawler implements AutoCloseable {
     }
 
     private static boolean sharePanel(TikTokUi ui) {return ui.has("Copy link","复制链接","Send to","发送给");}
-
-    static void requireVideoOwner(String link, String username) {
-        Matcher owner = Pattern.compile("/@([A-Za-z0-9_.]+)/(?:(?:video)|(?:photo))/").matcher(link);
-        if (!owner.find() || !TikTokIdentity.username(username).equals(TikTokIdentity.username(owner.group(1)))) {
-            throw new IllegalStateException("作品分享链接的发布者与目标账号不一致，停止以避免串号: " + username);
-        }
-    }
 
     private String clipboard() {
         String result = device.shell("am", "broadcast", "-n",

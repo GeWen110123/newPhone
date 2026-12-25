@@ -489,14 +489,62 @@ class TikTokCrawlerTest {
         }
     }
 
-    @Test void deviceResolvedLinkStillRejectsAnotherPublisher() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"video", "photo"})
+    void deviceResolvedLinkFromAnotherPublisherStillCollectsCurrentPost(String media) throws Exception {
         var device=new ShortLinkDevice();device.stage="profile";
-        device.canonical="https://www.tiktok.com/@another/video/1234567890123456789";
+        device.canonical="https://www.tiktok.com/@another/"+media+"/1234567890123456789";
         var storage=mock(TikTokStorageService.class);
+        var saved=new Video();saved.setUid("tiktok:1234567890123456789");saved.setJsonString("{\"comment_collection_finished\":true}");
+        when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
-            var error=assertThrows(IllegalStateException.class,()->crawler.videos("same.user","前六条",Map.of("works_count","1"),storage));
-            assertTrue(error.getMessage().contains("发布者与目标账号不一致"));
-            verify(storage,never()).saveVideo(anyString(),anyString(),anyMap());
+            var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","1"),storage);
+            assertTrue(result.complete());assertEquals(1,result.videos().size());
+            var captured=result.videos().get(0);
+            assertEquals("1234567890123456789",captured.get("raw_id"));
+            assertEquals("same.user",captured.get("author"));
+            assertEquals(true,captured.get("comment_collection_finished"));
+            assertEquals(true,captured.get("comments_complete"));
+            assertEquals("photo".equals(media),"photo".equals(captured.get("media_type")));
+            verify(storage).saveVideo(eq(DeviceProfiles.tiktokSerial()),eq("same.user"),same(captured));
+            assertEquals(0,device.videoIndex,"必须采集当前作品，不能跳过它");
+            assertFalse(device.sharing);
+        }
+    }
+
+    @Test void differentPublishersDoNotPauseTaskOrPreventFollowingVideosFromBeingSaved() throws Exception {
+        var device=new FixtureDevice() {
+            @Override public String source() {
+                return super.source().replace("/@same.user/video/","/@another/video/");
+            }
+        };
+        device.stage="profile";
+        var storage=mock(TikTokStorageService.class);
+        List<Video> rows=new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call->List.copyOf(rows));
+        doAnswer(call->{
+            Map<String,Object> captured=call.getArgument(2);
+            Video row=new Video();row.setUid(captured.get("uid").toString());
+            row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(captured));
+            rows.add(row);return null;
+        }).when(storage).saveVideo(anyString(),anyString(),anyMap());
+        var leases=mock(com.phone.module.service.DeviceLeaseService.class);
+        var tasks=mock(com.phone.module.service.IVideoTagsService.class);
+        var logs=mock(com.phone.module.service.IRunLogService.class);
+        when(leases.keepAlive("key","token")).thenReturn(()->{});
+        var worker=spy(new com.phone.module.service.TikTokTaskService(leases,tasks,logs,storage));
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            doAnswer(call->crawler.videos("same.user",call.getArgument(2),Map.of("works_count","2"),storage))
+                    .when(worker).crawl(anyString(),anyString(),anyString());
+            var task=new com.phone.module.domain.VideoTags();task.setId(1L);task.setTags("评论,前六条");
+            worker.execute(DeviceProfiles.tiktokSerial(),"same.user",task,"key","token");
+            assertEquals("2",task.getStatus());assertEquals(2,rows.size());
+            assertEquals(List.of("tiktok:1234567890123456789","tiktok:1234567890123456790"),
+                    rows.stream().map(Video::getUid).toList());
+            assertEquals(1,device.videoIndex);
+            verify(storage,times(2)).saveVideo(eq(DeviceProfiles.tiktokSerial()),eq("same.user"),anyMap());
+            verify(tasks).updateVideoTags(task);verify(leases).release("key","token");
+            verify(logs,never()).insertRunLog(argThat(log->log.getRuningDetail().contains("采集中断")));
         }
     }
 
