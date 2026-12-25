@@ -584,6 +584,11 @@ public class TikTokCrawler implements AutoCloseable {
                         String key = commentKey(row);
                         if (comments.size() >= limit && !comments.containsKey(key)) continue;
                         Map<String,Object> captured = comments.computeIfAbsent(key, unused->row);
+                        if(captured.containsKey("media_type") && !Boolean.TRUE.equals(captured.get("media_attempted"))) {
+                            captured.put("media_attempted",true);
+                            try {captureCommentImage(captured);}
+                            catch(Exception error) {if(fatalCommentError(error))throw error;captured.put("media_error",Objects.toString(error.getMessage(),error.getClass().getSimpleName()));}
+                        }
                         if (Boolean.TRUE.equals(captured.get("profile_attempted"))) continue;
                         captured.put("profile_attempted", true);
                         try { enrichCommenter(captured); }
@@ -693,6 +698,7 @@ public class TikTokCrawler implements AutoCloseable {
     private boolean expandReply(TikTokUi ui, Set<String> expanded) throws Exception {
         String context = "";
         for (Element node : ui.nodes()) {
+            if(id(node,"title","user_name","nickname","comment_user_name"))context=TikTokUi.label(node);
             if (id(node, "d0g", "comment_text", "comment_content")) context = TikTokUi.label(node);
             String label = TikTokUi.label(node);
             if (!label.matches("(?i)^View\\s+\\d+\\s+(?:more\\s+)?repl(?:y|ies)$")
@@ -709,20 +715,8 @@ public class TikTokCrawler implements AutoCloseable {
         Map<String, Object> cached = commenterProfiles.get(nickname);
         if (cached != null) { row.putAll(cached); return; }
         TikTokUi ui = page();
-        Optional<Element> body = ui.nodes().stream().filter(n -> id(n, "d0g", "comment_text", "comment_content")
-                && TikTokUi.label(n).equals(row.get("text"))).filter(n -> {
-                    if (!(n.getParentNode() instanceof Element p)) return false;
-                    var children = p.getElementsByTagName("*");
-                    for (int i = 0; i < children.getLength(); i++) if (nickname.equals(TikTokUi.label((Element) children.item(i)))) return true;
-                    return false;
-                }).findFirst();
-        if (body.isEmpty() || !(body.get().getParentNode() instanceof Element container)) return;
-        Element author = null;
-        var children = container.getElementsByTagName("*");
-        for (int i = 0; i < children.getLength(); i++) {
-            Element n = (Element) children.item(i);
-            if (id(n, "title", "user_name", "nickname", "comment_user_name") && nickname.equals(TikTokUi.label(n))) { author = n; break; }
-        }
+        Element author=ui.nodes().stream().filter(n->id(n,"title","user_name","nickname","comment_user_name")
+                && nickname.equals(TikTokUi.label(n))).findFirst().orElse(null);
         if (author == null) return;
         tap(author); pause(500);
         try {
@@ -835,13 +829,21 @@ public class TikTokCrawler implements AutoCloseable {
 
     public static List<Map<String, Object>> parseComments(TikTokUi ui) {
         List<Map<String, Object>> rows = new ArrayList<>();
+        Map<Element,Map<String,Object>> containers=new IdentityHashMap<>();
         String bodyId = AndroidCollector.setting("TIKTOK_COMMENT_TEXT_ID", "comment_text");
         for (Element node : ui.nodes()) {
-            if (!id(node, bodyId, "comment_content", "d0g") || TikTokUi.label(node).isBlank()) continue;
+            boolean image=id(node,"cnt","comment_image","comment_gif") && "android.widget.ImageView".equals(node.getAttribute("class"));
+            if (!image && (!id(node, bodyId, "comment_content", "d0g") || TikTokUi.label(node).isBlank())) continue;
             org.w3c.dom.Node container = node.getParentNode();
+            if(image)for(int depth=0;depth<3 && container instanceof Element candidate;depth++) {
+                boolean author=false;var descendants=candidate.getElementsByTagName("*");
+                for(int i=0;i<descendants.getLength();i++)if(id((Element)descendants.item(i),"title","user_name","nickname","comment_user_name")){author=true;break;}
+                if(author)break;container=container.getParentNode();
+            }
             if (!(container instanceof Element parent)) continue;
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("text", TikTokUi.label(node)); row.put("nickname", ""); row.put("time", ""); row.put("replyTo", "");
+            row.put("text", image?"[图片/动图评论]":TikTokUi.label(node)); row.put("nickname", ""); row.put("time", ""); row.put("replyTo", "");
+            if(image){row.put("media_type","image_or_gif");row.put("media_bounds",bounds(node));}
             var children = parent.getElementsByTagName("*");
             for (int i = 0; i < children.getLength(); i++) {
                 Element child = (Element) children.item(i);
@@ -852,7 +854,12 @@ public class TikTokCrawler implements AutoCloseable {
             // The last visible row can be clipped above its time label. Read it on the next
             // viewport instead of creating one identity with no time and a second with time.
             if (!row.get("nickname").toString().isBlank()
-                    && !(id(node, "d0g") && row.get("time").toString().isBlank())) rows.add(row);
+                    && !((image || id(node, "d0g")) && row.get("time").toString().isBlank())) {
+                Map<String,Object> previous=containers.get(parent);
+                if(previous==null){containers.put(parent,row);rows.add(row);}
+                else if(image){previous.put("media_type",row.get("media_type"));previous.put("media_bounds",row.get("media_bounds"));}
+                else previous.put("text",row.get("text"));
+            }
         }
         if (!rows.isEmpty()) return rows;
         // TikTok 正式版资源 ID 会混淆；以每条评论的“回复”入口与时间文本识别最小行容器。
@@ -867,7 +874,8 @@ public class TikTokCrawler implements AutoCloseable {
                 for (int i = 0; i < descendants.getLength(); i++) {
                     Element element = (Element) descendants.item(i);
                     if (!Set.of("android.widget.TextView", "android.widget.Button").contains(element.getAttribute("class"))) continue;
-                    String label = TikTokUi.label(element);
+                    if(id(element,"is3","geg"))continue;
+                    String label = element.getAttribute("text").trim();
                     if (label.isBlank() || label.equalsIgnoreCase("Reply") || label.equals("回复")) continue;
                     if (label.matches("(?i)^(?:\\d+\\s*(?:s|m|h|d|w|y|秒|分钟|小时|天|周|月|年)(?:前|\\s+ago)?|\\d{1,4}[-/]\\d{1,2}(?:[-/]\\d{1,2})?|刚刚|Yesterday|昨天)$")) time = label;
                     else if (!label.matches("[0-9.,]+[KMB万亿]?")) labels.add(label);
@@ -880,6 +888,16 @@ public class TikTokCrawler implements AutoCloseable {
             }
         }
         return rows;
+    }
+
+    private void captureCommentImage(Map<String,Object> row) throws Exception {
+        if(!(row.get("media_bounds") instanceof int[] b))throw new IllegalStateException("评论图片缺少可见区域");
+        var image=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(device.screenshot()));
+        if(image==null || b[0]<0 || b[1]<0 || b[2]>image.getWidth() || b[3]>image.getHeight() || b[2]<=b[0] || b[3]<=b[1])
+            throw new IllegalStateException("评论图片不在可截图区域内");
+        Path file=TikTokPaths.area(output,"images").resolve("comment_"+UUID.randomUUID()+".png");
+        javax.imageio.ImageIO.write(image.getSubimage(b[0],b[1],b[2]-b[0],b[3]-b[1]),"png",file.toFile());
+        row.put("comment_image_path",DouyinPathUtils.webPath(file.toString()));row.put("media_capture_mode","visible_frame");
     }
 
     private boolean isGridCover(Element node) {

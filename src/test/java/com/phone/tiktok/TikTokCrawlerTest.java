@@ -468,6 +468,43 @@ class TikTokCrawlerTest {
         }
     }
 
+    @Test void imageCommentKeepsItsFrameAndAuthorAfterArchival() throws Exception {
+        System.setProperty("TIKTOK_COMMENT_PROFILE_ENABLED","true");
+        var bytes=new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(900,1600,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",bytes);
+        var device=new FixtureDevice(){
+            boolean person;
+            @Override public String source(){
+                if(person)return "<hierarchy><n text='@image.user'/><n text='Followers 0'/><n text='Following 0'/><n text='No videos yet'/></hierarchy>";
+                if(!commentPanel)return super.source();
+                return "<hierarchy><row><n resource-id='x:id/title' text='Image user' bounds='[100,700][300,730]'/>"
+                        +"<frame><frame><n class='android.widget.ImageView' resource-id='x:id/cnt' bounds='[100,760][200,860]'/></frame></frame>"
+                        +"<n resource-id='x:id/cqa' text='10-21'/><n text='Reply'/></row></hierarchy>";
+            }
+            @Override public String shell(String... args){
+                if(person && List.of(args).equals(List.of("input","keyevent","4"))){person=false;commentPanel=true;return "";}
+                String result=super.shell(args);
+                if(List.of(args).equals(List.of("input","tap","200","715"))){person=true;commentPanel=false;}
+                return result;
+            }
+            @Override public byte[] screenshot(){return bytes.toByteArray();}
+        };
+        device.stage="video";
+        var video=new LinkedHashMap<String,Object>();video.put("comments_count","1");video.put("raw_id","1234567890123456789");video.put("video_index",1);
+        try(var local=new TikTokLocalStore(directory.resolve("media-store"));var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)){
+            crawler.collectComments(video,"1234567890123456789",local.storage,"same.user");
+            assertEquals(true,video.get("comments_complete"));
+            var row=(Map<String,Object>)((List<?>)video.get("comments")).get(0);
+            assertEquals("tiktok:image.user",row.get("user_uid"));assertEquals("visible_frame",row.get("media_capture_mode"));
+            Path frame=directory.resolve(row.get("comment_image_path").toString().substring("/profile/".length()));
+            assertEquals(100,javax.imageio.ImageIO.read(frame.toFile()).getWidth());
+            local.storage.saveVideo(DeviceProfiles.tiktokSerial(),"same.user",video);
+            var saved=local.jdbc.queryForMap("select comment_text,profile_text,user_uid from comment");
+            assertEquals("[图片/动图评论]",saved.get("comment_text"));assertEquals("tiktok:image.user",saved.get("user_uid"));
+            assertTrue(saved.get("profile_text").toString().contains(row.get("comment_image_path").toString()));
+        }
+    }
+
     @Test void shortShareLinkIsResolvedByTheDeviceBeforeSavingVideo() throws Exception {
         var device=new ShortLinkDevice();device.stage="profile";
         var storage=mock(TikTokStorageService.class);

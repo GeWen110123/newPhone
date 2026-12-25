@@ -172,12 +172,16 @@ class LiveTikTokLocationCollectionTest {
             boolean commentFile=file((String)row.get("json_path"));
             JSONObject commentResult=commentFile?JSON.parseObject(Files.readString(resolve((String)row.get("json_path")))):new JSONObject();
             int captured=commentResult.getJSONArray("comments")==null?0:commentResult.getJSONArray("comments").size();
+            boolean mediaSaved=commentResult.getJSONArray("comments")==null || commentResult.getJSONArray("comments").stream().allMatch(item->{
+                JSONObject comment=(JSONObject)item;return !comment.containsKey("media_type") || file(comment.getString("comment_image_path"));
+            });
             boolean commentsSaved=commentFile && commentResult.getBooleanValue("collection_finished") && captured==comments.size()
                     && (captured>0 || data.getLongValue("comments_count")==0 || data.getBooleanValue("comments_disabled") || data.getBooleanValue("comments_complete"));
             check.put("commentsSaved",commentsSaved);check.put("commentsCount",comments.size());check.put("capturedCommentsCount",captured);
             check.put("commentProfilesSaved",profiles);check.put("commentsComplete",data.get("comments_complete"));check.put("commentsEndReason",data.get("comments_end_reason"));
             check.put("commentFile",row.get("json_path"));check.put("collectionErrors",data.get("collection_errors"));
-            check.put("passed",recording && publisherSaved && commentsSaved && profiles==comments.size());
+            check.put("commentMediaSaved",mediaSaved);
+            check.put("passed",recording && publisherSaved && commentsSaved && profiles==comments.size() && mediaSaved);
             checks.put(uid,check);versions.put(uid,raw);
             Files.writeString(root.resolve("audit").resolve(uid.replace(':','_')+".json"),JSON.toJSONString(check,true));
             Files.writeString(root.resolve("video-audit.json"),JSON.toJSONString(checks.values(),true));
