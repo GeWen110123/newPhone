@@ -88,9 +88,15 @@ douyin_output/
 
 设备选择 `192.168.0.27:5555`，任务类型包含“地址”，目标填写 `SENSO-JI`；系统保存为 `tiktok:place:SENSO-JI`。也可用 `Tokyo|SENSO-JI` 区分任务名称，搜索使用最后一段。地点与账号分开命名，沿用原有 `account`、`address_video`、`comment` 表，不新增业务表，不修改抖音采集实现。
 
-先进入 Places 搜索并核对详情页名称，再保存地址、分类、评分、评价总数及截图。Reviews 保存地点评价，Posts 才是地点作品；Activities 数量、评价数量、Reviews 图片均不作为作品总数。页面没有显示 Posts 总数时保留未知值，累计采集达到 101 条时记录为 101，并标记上限。没有确认目标或列表末尾时保留实际结果，不能误报全量完成。
+地址入口使用搜索的 **Top** 视频结果：搜索 `SENSO-JI` → 选择 Top → 打开视频 → 核对视频内实际地址标签 → 点击匹配的地址栏 → 再核对详情名称及资料。不会再通过 Places 搜索卡片进入详情。标题、文案或搜索词相同不能代替地址栏核验；地址不符、没有地址标签、跳转到其他地点或详情没有资料时，返回 Top 继续检查其他视频。缩略图没有无障碍节点时，只在已确认查询词及 Top 分类的两列视频区域探测，进入视频后仍核验地址标签。
 
-Posts 中每条作品仍校验地点标签，并从分享链接确认真实作品 ID 和发布者；复用 TikTok 的发布者主页、录屏、评论和评论者资料流程。视频及评论关联 `address_video`，不会写入该地点名下的人员视频表。每条评论单次采集结束后保存实际结果，不补采已结束的评论。`TIKTOK_LOCATION_MAX_POSTS` 默认 101，`TIKTOK_LOCATION_REVIEW_LIMIT` 默认 2000；可降低数值开展单项测试，限额结束不代表平台所有数据都已采全。
+视频地址栏兼容 `lyg`、`sbh` 等实际控件和 `SENSO-JI · View` 展示形式，并点击其可点击父容器。确认地址详情后保存地址、分类、评分、评价总数及截图，`location_entry_source=top_video_location`、`matched_video_location`、`top_candidates_checked` 记录入口依据；已在正确视频或详情页时可以直接复用。Reviews 保存地点评价，Posts 才是地点作品；Activities 数量、评价数量、Reviews 图片均不作为作品总数。页面没有显示 Posts 总数时保留未知值，只有确认播放列表结束后才记录本轮实际见到的作品数，不再套用人员任务的 101 条上限。
+
+地址评论从 Reviews 区域的 View all（`lfz`）进入全部评价列表，逐条读取并展开正文；不会点击 Activities 的 View all，也不会把地址页的几条预览评价当成全部评价。读取不到、网络错误或页面加载失败时保存实际结果和原因，返回上一层地址页，继续进入 Posts。
+
+视频从 Posts 网格打开，沿用发布者资料、录屏、视频评论和评论者资料流程，每条结束后持续向下进入下一条。进入 Posts 后按该地点播放列表采集，不因某条视频没有地址标签就提前退出；`location_membership_source=location_posts_feed` 与 `video_location_matches` 分别记录来源和标签匹配情况。视频及视频评论关联 `address_video`，Reviews 则保存在地点资料和独立评价 JSON 中。每条视频评论单次采集结束后保存实际结果，不补采已结束的评论。
+
+`TIKTOK_LOCATION_MAX_POSTS` 与 `TIKTOK_LOCATION_REVIEW_LIMIT` 默认均为 `0`，表示持续获取至列表结束，无 101 条或 2000 条默认限制；正值仅用于显式采样。返回地点 Posts 列表、明确结束提示或播放列表循环会记录实际结束原因；连续切换后画面仍未前进时记录 `navigation_stalled`，不把导航停滞、采样结束或未读到的数据伪报为全部完成。
 
 文件仍位于 `douyin_output/tiktok/` 的五个分类目录：地点截图在 `images`，地点评价 JSON 在 `videosDir`，录屏在 `video/<发布者>/`。长录屏按各段独立时间轴解码并统一帧率后合并，避免 Android 原片和补齐片段的时间基准不同导致成片变短；页面时长已知时按该值录制，未知时使用 15 秒，不检查画面是否播放。
 
@@ -121,6 +127,8 @@ $env:JAVA_HOME='C:/Program Files/Java/jdk-21'
 ```
 
 可直接运行 `mvn test` 或使用隔离构建目录执行 `mvn -B -ntp "-Dphone.build.directory=target/tiktok-recovery" package`。测试覆盖原抖音路由、平台默认值、原任务派发、主页封面排序、累计六条上限、单次评论采集、真实 MyBatis 存储和同名数据隔离，也覆盖发布者/链接缺失、本地采集编号、截图/录屏/写入失败继续后续流程，以及设备断连仍中断。实机与媒体工具条件不满足的测试会明确跳过。
+
+地址入口的实机验证使用 `LiveTikTokLocationEntryTest`，显式设置 `TIKTOK_LOCATION_LIVE_TEST=true`、`TIKTOK_LOCATION_LIVE_FORCE_SEARCH=true` 后单独执行该测试。测试先取得共享设备租约，设备忙时跳过；结果只写本地 `target/tiktok-location-top-live/<时间>/`，包括 Top 搜索页、实际详情截图、UI XML、入口进度和资料 JSON。普通回归默认不会操作模拟器。
 
 已完成的独立实机验证：
 
