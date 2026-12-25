@@ -78,6 +78,24 @@ class LiveTikTokLocationCollectionTest {
                 })) {
                     try {
                         Files.writeString(output.resolve("initial.xml"),device.source());Files.write(output.resolve("initial.png"),device.screenshot());
+                        String focused=AndroidCollector.setting("TIKTOK_LOCATION_COLLECTION_SINGLE_VIDEO","");
+                        if(!focused.isBlank()) {
+                            assertTrue(focused.matches("[0-9]{10,30}"));
+                            device.shell("am","start","-W","-a","android.intent.action.VIEW","-d","snssdk1233://aweme/detail/"+focused,"-p",DeviceProfiles.appPackage(serial));
+                            Thread.sleep(2000);crawler.await(TikTokUi::videoPage,"指定作品播放器",30000);
+                            var identity=crawler.currentVideo();assertEquals(focused,identity.id(),"深链未打开指定作品，禁止采集其他内容作为复测结果");
+                            var video=crawler.metadata(crawler.page());crawler.identityMetadata(video,identity);
+                            video.put("raw_id",identity.id());video.put("uid",TikTokIdentity.videoKey(identity.id()));video.put("author",identity.author());
+                            video.put("share_url",identity.link());video.put("place_key",TikTokLocationIdentity.key(place));video.put("video_index",1);
+                            var publisher=crawler.publisher(identity.author());video.put("author",publisher.get("id"));video.put("publisher_info",publisher);
+                            local.storage.saveAccount(serial,publisher.get("id").toString(),publisher);
+                            crawler.record(video,focused);crawler.collectComments(video,focused,local.storage,publisher.get("id").toString());
+                            video.put("collection_finished",true);local.storage.saveLocationVideo(serial,place,video);crawler.captureSnapshot(video);
+                            audit.all();Files.writeString(output.resolve("focused-verification.json"),JSON.toJSONString(audit.checks.values(),true));
+                            Files.writeString(output.resolve("final.xml"),device.source());Files.write(output.resolve("final.png"),device.screenshot());
+                            assertEquals(1,audit.checks.size());assertTrue(audit.checks.values().stream().allMatch(check->Boolean.TRUE.equals(check.get("passed"))),"指定作品保存核验未通过");
+                            audit.status("指定作品逐条保存核验通过");return;
+                        }
                         var result=crawler.location(place,"地址,基本信息,视频,评论",local.storage);
                         var location=audit.location();audit.all();
                         var report=new LinkedHashMap<String,Object>();
