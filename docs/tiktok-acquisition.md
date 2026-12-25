@@ -78,6 +78,16 @@ douyin_output/
 
 ## 主服务器 192.168.0.61
 
+### TikTok 地点任务
+
+设备选择 `192.168.0.27:5555`，任务类型包含“地址”，目标填写 `SENSO-JI`；系统保存为 `tiktok:place:SENSO-JI`。也可用 `Tokyo|SENSO-JI` 区分任务名称，搜索使用最后一段。地点与账号分开命名，沿用原有 `account`、`address_video`、`comment` 表，不新增业务表，不修改抖音采集实现。
+
+先进入 Places 搜索并核对详情页名称，再保存地址、分类、评分、评价总数及截图。Reviews 保存地点评价，Posts 才是地点作品；Activities 数量、评价数量、Reviews 图片均不作为作品总数。页面没有显示 Posts 总数时保留未知值，累计采集达到 101 条时记录为 101，并标记上限。没有确认目标或列表末尾时保留实际结果，不能误报全量完成。
+
+Posts 中每条作品仍校验地点标签，并从分享链接确认真实作品 ID 和发布者；复用 TikTok 的发布者主页、录屏、评论和评论者资料流程。视频及评论关联 `address_video`，不会写入该地点名下的人员视频表。每条评论单次采集结束后保存实际结果，不补采已结束的评论。`TIKTOK_LOCATION_MAX_POSTS` 默认 101，`TIKTOK_LOCATION_REVIEW_LIMIT` 默认 2000；可降低数值开展单项测试，限额结束不代表平台所有数据都已采全。
+
+文件仍位于 `douyin_output/tiktok/` 的五个分类目录：地点截图在 `images`，地点评价 JSON 在 `videosDir`，录屏在 `video/<发布者>/`。长录屏按各段独立时间轴解码并统一帧率后合并，避免 Android 原片和补齐片段的时间基准不同导致成片变短；页面时长已知时按该值录制，未知时使用 15 秒，不检查画面是否播放。
+
 部署新的 `target/tiktok-release/phone.jar`，配置示例见 `scripts/tiktok/server-192.168.0.61.env.example`。Windows 使用同一启动脚本，显式指定该服务器自己的 `-AdbPath`、`-JavaHome`、`-Ffmpeg`、`-Ffprobe`、`-OutputRoot` 和 `-Jar`；Linux 可参考 `scripts/tiktok/start-server-linux.sh`。
 
 现有主服务同时调度抖音设备时，沿用原 `DOUYIN_*` 配置，仅增加 `TIKTOK_*` 参数；如原来限定了调度设备列表，将 `192.168.0.27:5555` 追加到原列表。上述启动脚本默认是本次单设备测试/专用 TikTok 进程，不能直接用其设备过滤配置覆盖现有抖音设备列表。
@@ -143,3 +153,7 @@ $env:JAVA_HOME='C:/Program Files/Java/jdk-21'
 同轮修复搜索缓存 Users 结果切换到新 Top 布局后，首次用户名点击使用旧坐标导致主页等待超时的问题：点击后若仍在搜索结果页，重新读取分类和精确用户行再定位。80 条规则的隔离回归 84 项，83 通过，1 项默认实机测试跳过；新增搜索恢复及相关原流程的定向验证 3 项全部通过。日志为 `target/tiktok-network-fix/limit80-tests.log`、`limit80-search-tests.log`，发布包构建日志为 `limit80-package.log`。
 
 最终按用户重新定义的数量规则替代此前 80 条规则：100 条及以内保留实际值，超过 100 条统一记为 101。99、100 的网格必须确认真实末尾后才返回准确值；累计确认第 101 个作品位置即停止继续统计。定向边界测试 16 项全部通过；完整隔离回归 89 项，88 通过，1 项默认实机条件测试跳过，日志为 `limit101-targeted-tests.log`、`limit101-tests.log`。最新实机两轮独立核验：`fonseca.truck` 为 85/85，`works_count_capped=false`；`yua_mikami` 为 101/101，`works_count_capped=true`，表示超过 100 条。两账号均通过本地 MyBatis/H2 入库回读验证并恢复网格顶部。证据为 `target/tiktok-network-fix/count101-fonseca_truck-20261211-155311/verification.json`、`count101-yua_mikami-20261211-155156/verification.json`，原始 UI 树和截图位于同目录。未修改生产数据或重启 61 服务。最新发布包已使用此最终规则重新构建，日志为 `limit101-package.log`。
+
+2026-12-11 SENSO-JI 地点单项实测：从 Places 搜索自动进入并核对地点，读取 `Taito, Tokyo, Japan`、`City Sightseeing`、评分 4.4、772 条地点评价；展开保存三条完整评价正文。进入 Posts 后确认作品 `7705355721189199125`、实际发布者 `kazu46284` 和 SENSO-JI 地点标签；页面总时长 72 秒，三段录屏合并后 ffprobe 实测为 72.000 秒、1080×1920。保存三条视频评论及三名评论者资料。使用真实 MyBatis Mapper 和本地 H2 回读核验 `account`、`address_video`、`comment` 关联，未写入生产库、未启动 61 服务。该样本限额为一条 Posts、三条地点评价、三条视频评论，两种评论均如实标记未采全；地点作品总数未从详情页读取到，保留未知，不将 772 当成作品数。
+
+实测报告为 `target/tiktok-network-fix/place-sensoji-verified-20261211-185553/verification.json`，同目录保留原始 UI 树、地点截图、录屏、最终 JSON 和本地测试库。日志为 `place-crawl-verified.log`。此外将首次采集的五段真实长视频重新合并为 145.000 秒，验证不同时间基准的分段不会丢失后半段；相关文件位于 `place-sensoji-20261211-182751/tiktok/video/sigityuliawan1/`。最新隔离回归共 97 项，96 通过，1 项默认实机条件测试跳过（`location-final-tests.log`）；包含候选地点不匹配后返回搜索、真实地址表/评论表入库、不同时间基准片段合并后时长及尾段画面核验。新版 `target/tiktok-release/phone.jar` 已重新构建，日志为 `location-package.log`。

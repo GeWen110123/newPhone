@@ -45,6 +45,8 @@ final class TikTokRecorder {
         metadata.put("recording_truncated", false);
         metadata.put("recording_seek_start_confirmed",prepared.fromStart());
         metadata.put("recording_from_start_confirmed",false);
+        System.out.printf("[tiktok-recording-start] id=%s target=%d pageDuration=%d durationKnown=%s%n",id,seconds,duration,known);
+        TikTokProgress.reportImportant("视频 "+id+"：开始录屏，目标="+seconds+" 秒，时长来源="+(known?"页面总时长":"15秒兜底"));
         Path directory=TikTokPaths.videoDirectory(output,metadata.get("author").toString());
         String stamp = String.format("video_%03d_%d",((Number)metadata.get("video_index")).intValue(),System.currentTimeMillis());
         List<Path> parts = new ArrayList<>();
@@ -66,15 +68,10 @@ final class TikTokRecorder {
         }
         Path result = parts.get(0);
         if (parts.size() > 1) {
-            Path list = directory.resolve(stamp + "_segments.txt");
-            Files.write(list, parts.stream().map(p -> "file '" + p.getFileName() + "'").toList());
             result = directory.resolve(stamp + ".mp4");
-            String ffmpeg = AndroidCollector.setting("FFMPEG_PATH", DouyinPathUtils.resolve("ffmpeg", "bin", "ffmpeg.exe"));
-            Process process = new ProcessBuilder(ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list.toString(), "-c", "copy", result.toString())
-                    .redirectErrorStream(true).redirectOutput(directory.resolve(stamp + "_merge.log").toFile()).start();
-            try {
-                if (!process.waitFor(120, TimeUnit.SECONDS) || process.exitValue() != 0) throw new IllegalStateException("TikTok 录屏合并失败");
-            } finally { if (process.isAlive()) process.destroyForcibly(); }
+            TikTokProgress.reportImportant("视频 "+id+"：各段录制结束，正在合并并校验文件时长");
+            TikTokRecordingMerge.merge(parts,result,seconds);
+            metadata.put("recording_merge_mode","concat_filter_uniform_clock");
         }
         double actual=RecordingIntegrity.verify(result, seconds);
         metadata.put("recording_duration_seconds",actual);
@@ -99,9 +96,9 @@ final class TikTokRecorder {
         Path normalized=file.resolveSibling(file.getFileName()+".timed.mp4");
         String ffmpeg=AndroidCollector.setting("FFMPEG_PATH",DouyinPathUtils.resolve("ffmpeg","bin","ffmpeg.exe"));
         Process process=new ProcessBuilder(ffmpeg,"-y","-i",file.toString(),"-an","-vf",
-                "tpad=stop_mode=clone:stop_duration="+seconds+",trim=duration="+seconds+",setpts=PTS-STARTPTS",
-                "-r","30","-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p",
-                "-movflags","+faststart",normalized.toString()).redirectErrorStream(true)
+                "fps=30,tpad=stop_mode=clone:stop_duration="+seconds+",trim=duration="+seconds+",setpts=PTS-STARTPTS",
+                "-r","30","-t",Integer.toString(seconds),"-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p",
+                "-video_track_timescale","90000","-movflags","+faststart",normalized.toString()).redirectErrorStream(true)
                 .redirectOutput(Path.of(file+".timed.log").toFile()).start();
         try {
             if(!process.waitFor(120,TimeUnit.SECONDS) || process.exitValue()!=0)

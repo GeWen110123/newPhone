@@ -51,8 +51,7 @@ public class TikTokCrawler implements AutoCloseable {
         width = device.width(); height = device.height();
     }
 
-    public Map<String, Object> account(String username) throws Exception {
-        String expected = TikTokIdentity.username(username);
+    void beginSearch(String expected) throws Exception {
         home();
         // 已在搜索页时直接复用输入框，不能反复返回后误入直播/推荐入口。
         if (!hasSearchField(page())) click(this::searchEntry, "首页搜索入口");
@@ -63,7 +62,9 @@ public class TikTokCrawler implements AutoCloseable {
         List<String> clear = new ArrayList<>(List.of("input", "keyevent"));
         for (int i = 0; i < 64; i++) clear.add("67");
         shell(clear.toArray(String[]::new));
-        shell("input", "text", expected);
+        String input=expected.replace(" ","%s");
+        if(!input.matches("[\\p{L}\\p{N}_.%/-]+"))input="'"+input.replace("'","'\\''")+"'";
+        shell("input", "text", input);
         await(ui -> ui.nodes().stream().anyMatch(n -> searchField(n)
                 && expected.equalsIgnoreCase(TikTokUi.label(n))), "核对搜索词");
         if (!clickOptional(node -> text(node, "Search", "搜索")
@@ -71,6 +72,11 @@ public class TikTokCrawler implements AutoCloseable {
             shell("input", "keyevent", "66");
         }
         pause(1200);
+    }
+
+    public Map<String, Object> account(String username) throws Exception {
+        String expected = TikTokIdentity.username(username);
+        beginSearch(expected);
         for (int attempt = 0; attempt < 12; attempt++) {
             TikTokUi ui = page();
             if (confirmedProfile(ui, expected)) return saveProfile(expected, ui);
@@ -352,7 +358,7 @@ public class TikTokCrawler implements AutoCloseable {
                 .map(Video::getUid).distinct().count() >= target;
     }
 
-    private Map<String, Object> metadata(TikTokUi ui) {
+    Map<String, Object> metadata(TikTokUi ui) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("platform", "tiktok");
         map.put("likes_count", numberOrUnknown(ui.byId("dro", "like_count")));
@@ -365,17 +371,22 @@ public class TikTokCrawler implements AutoCloseable {
 
     private static String numberOrUnknown(String value) { return Long.toString(TikTokUi.number(value)); }
 
-    private void record(Map<String, Object> metadata, String id) throws Exception {
+    void record(Map<String, Object> metadata, String id) throws Exception {
         new TikTokRecorder(device, serial, output).record(metadata, id);
     }
 
     private String currentVideoId(String expectedAuthor) throws Exception {
+        VideoIdentity identity=currentVideo();
+        requireVideoOwner(identity.link(),expectedAuthor);
+        return identity.id();
+    }
+
+    record VideoIdentity(String id,String author,String link,boolean photo) { }
+    VideoIdentity currentVideo() throws Exception {
         String source = device.source();
         String visible = TikTokUi.videoId(source);
         if (!visible.isEmpty()) {
-            requireVideoOwner(source, expectedAuthor);
-            if (source.contains("/photo/" + visible)) photoIds.add(visible);
-            return visible;
+            return videoIdentity(source);
         }
         String previousClipboard = clipboard();
         try {
@@ -399,12 +410,33 @@ public class TikTokCrawler implements AutoCloseable {
             }
             String id = TikTokUi.videoId(canonical);
             if (id.isEmpty()) throw new IllegalStateException("未从 TikTok 作品分享链接确认视频 ID");
-            requireVideoOwner(canonical, expectedAuthor);
-            if (canonical.contains("/photo/" + id)) photoIds.add(id);
-            return id;
+            return videoIdentity(canonical);
         } finally {
             closeSharePanel();
         }
+    }
+
+    private VideoIdentity videoIdentity(String text) {
+        Matcher link=Pattern.compile("https://(?:[A-Za-z0-9-]+\\.)*tiktok\\.com/@([A-Za-z0-9_.]+)/(video|photo)/([0-9]{10,30})(?![0-9])").matcher(text);
+        if(!link.find())throw new IllegalStateException("未确认 TikTok 作品的发布者和链接");
+        boolean photo=link.group(2).equals("photo");String id=link.group(3);
+        if(photo)photoIds.add(id);
+        return new VideoIdentity(id,TikTokIdentity.username(link.group(1)),link.group(),photo);
+    }
+
+    Map<String,Object> publisher(String author) throws Exception {
+        click(n->n.getAttribute("content-desc").matches("(?is).*(?: profile|的主页)$"),"作品发布者主页");
+        try {
+            TikTokUi ui=readyProfile(author,await(p->confirmedProfile(p,author),"核对作品发布者",30000));
+            Map<String,Object> info=ui.profile(author);
+            info.put("zhuye",screenshot(TikTokPaths.profile(output,"zhuye",UUID.randomUUID().toString())));
+            String avatar=avatar(ui,device.screenshot(),"avatar_"+author);if(!avatar.isBlank())info.put("touxiang",avatar);
+            return info;
+        }finally{back();await(TikTokUi::videoPage,"返回地点作品",15000);}
+    }
+
+    public Result location(String query,String options,TikTokStorageService storage) throws Exception {
+        return new TikTokLocationCrawler(this,device,serial,output).crawl(query,options,storage);
     }
 
     private void closeSharePanel() throws Exception {
@@ -436,7 +468,7 @@ public class TikTokCrawler implements AutoCloseable {
         return new String(Base64.getMimeDecoder().decode(data.group(1)), java.nio.charset.StandardCharsets.UTF_8);
     }
 
-    private void collectComments(Map<String, Object> video, String rawId, TikTokStorageService storage, String username) throws Exception {
+    void collectComments(Map<String, Object> video, String rawId, TikTokStorageService storage, String username) throws Exception {
         Path resultFile = TikTokPaths.comments(output,serial,rawId);
         Map<String, Map<String, Object>> comments = new LinkedHashMap<>();
         long expected = Long.parseLong(String.valueOf(video.get("comments_count")));
@@ -484,7 +516,8 @@ public class TikTokCrawler implements AutoCloseable {
                         profileUpdated = profilesEnabled;
                         if (System.nanoTime()-lastFlush >= Duration.ofSeconds(30).toNanos()) {
                             commentMetadata(video,resultFile,comments,false,"in_progress",limit,profilesEnabled);
-                            storage.saveVideo(serial,username,video);
+                            if(video.containsKey("place_key"))storage.saveLocationVideo(serial,video.get("place_key").toString(),video);
+                            else storage.saveVideo(serial,username,video);
                             lastFlush = System.nanoTime();
                         }
                         if (profileUpdated) break;
@@ -788,7 +821,7 @@ public class TikTokCrawler implements AutoCloseable {
         Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    private String screenshot(Path file) throws Exception {
+    String screenshot(Path file) throws Exception {
         Files.write(file, device.screenshot());
         return DouyinPathUtils.webPath(file.toString());
     }
@@ -810,7 +843,7 @@ public class TikTokCrawler implements AutoCloseable {
         return DouyinPathUtils.webPath(file.toString());
     }
 
-    private TikTokUi page() {
+    TikTokUi page() {
         checkCancelled();
         String source = device.source();
         if (Boolean.parseBoolean(AndroidCollector.setting("TIKTOK_TRACE_UI", "false"))) {
@@ -836,15 +869,15 @@ public class TikTokCrawler implements AutoCloseable {
         }
         return ui;
     }
-    private TikTokUi await(Predicate<TikTokUi> ready, String description) throws Exception {
+    TikTokUi await(Predicate<TikTokUi> ready, String description) throws Exception {
         return await(ready, description, 15000);
     }
-    private TikTokUi await(Predicate<TikTokUi> ready, String description, long milliseconds) throws Exception {
+    TikTokUi await(Predicate<TikTokUi> ready, String description, long milliseconds) throws Exception {
         long deadline = System.nanoTime() + Duration.ofMillis(milliseconds).toNanos();
         do { TikTokUi ui = page(); if (ready.test(ui)) return ui; pause(500); } while (System.nanoTime() < deadline);
         throw new IllegalStateException("等待 TikTok " + description + "超时");
     }
-    private void click(Predicate<Element> predicate, String description) throws Exception { click(predicate, description, ""); }
+    void click(Predicate<Element> predicate, String description) throws Exception { click(predicate, description, ""); }
     private void click(Predicate<Element> predicate, String description, String overrideId) throws Exception {
         TikTokUi ui = await(p -> p.nodes().stream().anyMatch(n -> !overrideId.isBlank() ? id(n, overrideId) : predicate.test(n)), description);
         Element node = ui.nodes().stream().filter(n -> !overrideId.isBlank() ? id(n, overrideId) : predicate.test(n)).findFirst().orElseThrow();
@@ -855,7 +888,7 @@ public class TikTokCrawler implements AutoCloseable {
         if (found.isEmpty()) return false;
         tap(found.get()); return true;
     }
-    private void tap(Element node) {
+    void tap(Element node) {
         int[] b = bounds(node);
         shell("input", "tap", Integer.toString((b[0] + b[2]) / 2), Integer.toString((b[1] + b[3]) / 2));
     }
@@ -876,8 +909,8 @@ public class TikTokCrawler implements AutoCloseable {
         shell("input", "swipe", Integer.toString(width / 2), Integer.toString(height * 8 / 10),
                 Integer.toString(width / 2), Integer.toString(height / 4), "650"); pause(700);
     }
-    private void back() throws Exception { shell("input", "keyevent", "4"); pause(400); }
-    private void shell(String... arguments) { checkCancelled(); device.shell(arguments); }
+    void back() throws Exception { shell("input", "keyevent", "4"); pause(400); }
+    void shell(String... arguments) { checkCancelled(); device.shell(arguments); }
     private static void pause(long milliseconds) throws InterruptedException { Thread.sleep(milliseconds); }
     private static void checkCancelled() {
         if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("TikTok 采集已取消");

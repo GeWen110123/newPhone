@@ -4,6 +4,9 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.phone.adb.TikTokIdentity;
 import com.phone.adb.TikTokRecordingIntegrity;
+import com.phone.adb.TikTokLocationIdentity;
+import com.phone.module.domain.AddressVideo;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.phone.module.domain.Account;
 import com.phone.module.domain.Video;
 import org.springframework.stereotype.Service;
@@ -17,6 +20,9 @@ public class TikTokStorageService {
     private final IAccountService accounts;
     private final IVideoService videos;
     private final CommentArchiveService archive;
+    private IAddressVideoService addressVideos;
+
+    @Autowired public void setAddressVideoService(IAddressVideoService service){this.addressVideos=service;}
 
     public TikTokStorageService(IAccountService accounts, IVideoService videos, CommentArchiveService archive) {
         this.accounts = accounts; this.videos = videos; this.archive = archive;
@@ -34,13 +40,24 @@ public class TikTokStorageService {
             throw new IllegalArgumentException("TikTok 页面用户名与任务不一致");
         }
         String key = TikTokIdentity.accountKey(username);
+        writeAccount(serial,key,info,videos.countVideos(key));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void saveLocation(String serial,String place,Map<String,Object> info) {
+        if(!TikTokLocationIdentity.matches(String.valueOf(info.get("address")),place))throw new IllegalArgumentException("地点信息与目标不一致");
+        String key=TikTokLocationIdentity.key(place);
+        writeAccount(serial,key,info,addressVideos.countAddressVideos(key));
+    }
+
+    private void writeAccount(String serial,String key,Map<String,Object> info,long count) {
         Account query = new Account(); query.setDouyinId(key);
         List<Account> previous = accounts.selectAccountList(query);
         Account account = new Account();
         account.setDouyinId(key); account.setDevId(serial);
         Map<String, Object> snapshot = new LinkedHashMap<>(info);
         snapshot.put("platform", "tiktok");
-        snapshot.put("video_count", videos.countVideos(key));
+        snapshot.put("video_count",count);
         account.setJsonString(JSON.toJSONString(snapshot));
         account.setUpdateTime(new Date());
         int affected;
@@ -53,6 +70,55 @@ public class TikTokStorageService {
             affected = accounts.updateAccount(account);
         }
         requireWrite(affected);
+    }
+
+    public List<AddressVideo> locationVideos(String place){return addressVideos.selectCrawledVideosAtAddress(TikTokLocationIdentity.key(place));}
+
+    @Transactional(rollbackFor = Exception.class)
+    public void saveLocationVideo(String serial,String place,Map<String,Object> captured) throws Exception {
+        String key=TikTokLocationIdentity.key(place),uid=TikTokIdentity.videoKey(String.valueOf(captured.get("raw_id")));
+        String author=TikTokIdentity.username(String.valueOf(captured.get("author")));
+        AddressVideo old=addressVideos.selectAddressVideo(uid,key),row=new AddressVideo();
+        row.setUid(uid);row.setAddress(key);row.setDouyinId(TikTokIdentity.accountKey(author));row.setDevId(serial);
+        row.setVideoIndex(old==null?((Number)captured.get("video_index")).longValue():old.getVideoIndex());
+        row.setImagePath((String)captured.get("screenshot_path"));row.setVideoPath((String)captured.get("video_path"));row.setJsonPath((String)captured.get("json_path"));
+        Map<String,Object> metadata=new LinkedHashMap<>();
+        if(old!=null && old.getJsonString()!=null)metadata.putAll(JSON.parseObject(old.getJsonString()));
+        captured.forEach((name,value)->{if(!name.equals("comments") && value!=null)metadata.put(name,value);});
+        for(var alias:Map.of("likes_count","likes","comments_count","comments","share_count","shares","collect_count","collects").entrySet())
+            if(captured.get(alias.getKey())!=null)metadata.put(alias.getValue(),captured.get(alias.getKey()));
+        metadata.put("platform","tiktok");metadata.put("uid",uid);metadata.put("place_key",key);
+        row.setJsonString(JSON.toJSONString(metadata));
+        if(captured.containsKey("comments")) {
+            Map<String,Object> comments=new LinkedHashMap<>();
+            if(old!=null && old.getContent()!=null && old.getContent().startsWith("["))for(Object item:JSON.parseArray(old.getContent()))comments.put(JSON.toJSONString(item),item);
+            for(Object item:(List<?>)captured.get("comments")) {
+                if(Boolean.TRUE.equals(captured.get("comment_profiles_enabled")) && item instanceof Map<?,?> fields
+                        && !Boolean.TRUE.equals(captured.get("comment_collection_finished")) && Objects.toString(fields.get("user_uid"),"").isBlank())continue;
+                comments.put(JSON.toJSONString(item),item);
+            }
+            row.setContent(JSON.toJSONString(comments.values()));
+        }
+        if(captured.get("publisher_info") instanceof Map<?,?> publisher) {
+            row.setFollowCount(knownCount(publisher.get("follow_count")));row.setFansCount(knownCount(publisher.get("fans_count")));row.setLikesCount(knownCount(publisher.get("likes_count")));
+        }
+        if(old==null){row.setCreateTime(new Date());requireWrite(addressVideos.insertAddressVideo(row));}
+        else requireWrite(addressVideos.updateCrawledAddressVideo(row));
+        AddressVideo saved=addressVideos.selectAddressVideo(uid,key);
+        if(saved==null)throw new IllegalStateException("TikTok 地点作品写入后无法读取: "+uid);
+        archive.archive(saved);
+    }
+
+    private static Long knownCount(Object value){try{long number=Long.parseLong(String.valueOf(value));return number<0?null:number;}catch(NumberFormatException e){return null;}}
+
+    public static boolean complete(AddressVideo row,String options) {
+        if(options.contains("基本信息")) {
+            JSONObject metadata=row.getJsonString()==null?new JSONObject():JSON.parseObject(row.getJsonString());
+            JSONObject publisher=metadata.getJSONObject("publisher_info");
+            if(publisher==null || !Objects.equals(publisher.getString("id"),row.getDouyinId()==null?null:row.getDouyinId().replaceFirst("^tiktok:","")))return false;
+        }
+        Video adapter=new Video();adapter.setUid(row.getUid());adapter.setVideoPath(row.getVideoPath());adapter.setJsonString(row.getJsonString());
+        return complete(adapter,options);
     }
 
     @Transactional(rollbackFor = Exception.class)
