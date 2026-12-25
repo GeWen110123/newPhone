@@ -28,6 +28,19 @@ class LiveTikTokLocationCollectionTest {
         String serial=DeviceProfiles.tiktokSerial(),place=AndroidCollector.setting("TIKTOK_LOCATION_LIVE_QUERY","SENSO-JI");
         Path output=Path.of("target/tiktok-location-collection-live",Long.toString(System.currentTimeMillis())).toAbsolutePath();
         Files.createDirectories(output.resolve("audit"));System.out.println("COLLECTION_LIVE_OUTPUT="+output);
+        String resume=AndroidCollector.setting("TIKTOK_LOCATION_COLLECTION_RESUME_FROM","");
+        if(!resume.isBlank()) {
+            Path seed=Path.of(resume).toAbsolutePath().normalize();
+            assertTrue(seed.startsWith(Path.of("target/tiktok-location-collection-live").toAbsolutePath().normalize()),"仅允许复制本项目的独立验收库");
+            Files.copy(seed.resolve("collection.mv.db"),output.resolve("collection.mv.db"));
+            try(var files=Files.walk(seed.resolve("tiktok"))) {
+                for(Path file:files.toList()) {
+                    Path destination=output.resolve("tiktok").resolve(seed.resolve("tiktok").relativize(file));
+                    if(Files.isDirectory(file))Files.createDirectories(destination);else Files.copy(file,destination);
+                }
+            }
+            Files.writeString(output.resolve("resumed-from.txt"),seed.toString());
+        }
         var yaml=new YamlPropertiesFactoryBean();yaml.setResources(new ClassPathResource("application.yml"));
         var environment=new StandardEnvironment();environment.getPropertySources().addLast(new PropertiesPropertySource("project",yaml.getObject()));
         var config=new RedisStandaloneConfiguration(environment.getRequiredProperty("spring.redis.host"),environment.getProperty("spring.redis.port",Integer.class,6379));
@@ -43,12 +56,21 @@ class LiveTikTokLocationCollectionTest {
             try(var renewal=leases.keepAlive(key,token);var local=new TikTokLocalStore(output.resolve("collection"));
                 var device=new TikTokDevice.Adb(serial);var crawler=new TikTokCrawler(device,serial,output.resolve("tiktok"))) {
                 var audit=new Audit(local,output,place);
+                for(String uid:AndroidCollector.setting("TIKTOK_LOCATION_COLLECTION_RETRY_UIDS","").split(","))if(!uid.isBlank()) {
+                    assertTrue(uid.matches("tiktok:(?:[0-9]{10,30}|local-[0-9a-f]{32})"));
+                    local.jdbc.update("delete from comment where uid=?",uid);
+                    local.jdbc.update("delete from address_video where uid=?",uid);
+                }
                 try(var progress=TikTokProgress.listen(update->{
                     try {
                         Files.writeString(output.resolve("progress.log"),Instant.now()+" "+update.detail()+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
                         System.out.println("LIVE_PROGRESS="+update.detail());
+                        if(update.detail().contains("当前作品步骤已结束")) {
+                            audit.latest();
+                            if(audit.checks.values().stream().anyMatch(check->!Boolean.TRUE.equals(check.get("passed"))))Thread.currentThread().interrupt();
+                        }
                         audit.status(update.detail());
-                        if(update.detail().contains("当前作品步骤已结束"))audit.latest();
+                        if(Files.exists(output.resolve("cancel.flag")))Thread.currentThread().interrupt();
                     } catch(Exception error) {
                         try {Files.writeString(output.resolve("audit-errors.log"),error+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);}
                         catch(Exception ignored) { }
@@ -70,11 +92,13 @@ class LiveTikTokLocationCollectionTest {
                         assertTrue(audit.checks.values().stream().allMatch(check->Boolean.TRUE.equals(check.get("passed"))),"部分视频未通过录屏、评论或人员资料保存核验，见 verification.json");
                         audit.status("完整流程及逐条保存核验通过");
                     } catch(Throwable error) {
+                        boolean interrupted=Thread.interrupted();
                         audit.all();audit.status("验收未通过："+error);
                         Files.writeString(output.resolve("failure.txt"),error.toString());
                         Files.writeString(output.resolve("partial-audit.json"),JSON.toJSONString(audit.checks.values(),true));
                         try {Files.writeString(output.resolve("failure.xml"),device.source());Files.write(output.resolve("failure.png"),device.screenshot());}
                         catch(Exception diagnostic){error.addSuppressed(diagnostic);}
+                        if(interrupted)Thread.currentThread().interrupt();
                         throw error;
                     }
                 }

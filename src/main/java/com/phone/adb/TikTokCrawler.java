@@ -631,6 +631,13 @@ public class TikTokCrawler implements AutoCloseable {
             video.put("requires_device_reset",true);
             if (fatal) throw error;
         } finally {
+            if(!fatal && (!complete || profilesEnabled && missingProfiles(comments)>0)) {
+                try {
+                    Path diagnostic=TikTokPaths.area(output,"videosDir").resolve("failures");Files.createDirectories(diagnostic);
+                    Files.writeString(diagnostic.resolve(rawId+"_comments.xml"),device.source());
+                    Files.write(diagnostic.resolve(rawId+"_comments.png"),device.screenshot());
+                } catch(Exception error) {video.put("comments_diagnostic_error",Objects.toString(error.getMessage(),error.getClass().getSimpleName()));}
+            }
             if (!fatal) {
                 try { closeComments(); }
                 catch (Exception error) {
