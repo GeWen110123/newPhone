@@ -84,10 +84,17 @@ class LiveTikTokLocationCollectionTest {
                             device.shell("am","start","-W","-a","android.intent.action.VIEW","-d","snssdk1233://aweme/detail/"+focused,"-p",DeviceProfiles.appPackage(serial));
                             Thread.sleep(2000);crawler.await(TikTokUi::videoPage,"指定作品播放器",30000);
                             var identity=crawler.currentVideo();assertEquals(focused,identity.id(),"深链未打开指定作品，禁止采集其他内容作为复测结果");
+                            Files.writeString(output.resolve("focused-identity.json"),JSON.toJSONString(Map.of("id",identity.id(),"author",identity.author(),"link",identity.link()),true));
+                            if(Boolean.parseBoolean(AndroidCollector.setting("TIKTOK_COMMENT_DIAGNOSTIC_ONLY","false"))) {
+                                crawler.click(n->n.getAttribute("resource-id").endsWith(":id/cqm") || n.getAttribute("content-desc").contains("Read or add comments"),"诊断指定作品评论入口");
+                                crawler.await(p->!TikTokCrawler.parseComments(p).isEmpty(),"诊断评论内容",30000);
+                                Files.writeString(output.resolve("comments.xml"),device.source());Files.write(output.resolve("comments.png"),device.screenshot());
+                                Files.writeString(output.resolve("parsed-comments.json"),JSON.toJSONString(TikTokCrawler.parseComments(crawler.page()),true));return;
+                            }
                             var video=crawler.metadata(crawler.page());crawler.identityMetadata(video,identity);
                             video.put("raw_id",identity.id());video.put("uid",TikTokIdentity.videoKey(identity.id()));video.put("author",identity.author());
                             video.put("share_url",identity.link());video.put("place_key",TikTokLocationIdentity.key(place));video.put("video_index",1);
-                            var publisher=crawler.publisher(identity.author());video.put("author",publisher.get("id"));video.put("publisher_info",publisher);
+                            var publisher=crawler.publisher("");video.put("author",publisher.get("id"));video.put("publisher_info",publisher);
                             local.storage.saveAccount(serial,publisher.get("id").toString(),publisher);
                             crawler.record(video,focused);crawler.collectComments(video,focused,local.storage,publisher.get("id").toString());
                             video.put("collection_finished",true);local.storage.saveLocationVideo(serial,place,video);crawler.captureSnapshot(video);
