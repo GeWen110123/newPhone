@@ -12,6 +12,24 @@ import static org.junit.jupiter.api.Assertions.*;
 class TikTokDatabaseTest {
     @TempDir Path output;
 
+    @Test void localCaptureIdsPersistTheActualContentWithoutAPlatformId() throws Exception {
+        try(var local=new TikTokLocalStore(output.resolve("fallback"))) {
+            String id=TikTokIdentity.localVideoId();
+            Map<String,Object> data=new LinkedHashMap<>();
+            data.put("raw_id",id);data.put("video_index",1);data.put("video_id_source","local_capture");
+            data.put("platform_video_id","");data.put("comment_collection_finished",true);
+            data.put("comments",List.of(Map.of("nickname","实际评论者","text","链接失败后保留的实际评论")));
+            local.storage.saveVideo("device","same.user",data);
+            local.storage.saveVideo("device","same.user",data);
+            assertEquals(1,local.jdbc.queryForObject("select count(*) from video",Integer.class));
+            assertEquals("tiktok:"+id,local.jdbc.queryForObject("select uid from video",String.class));
+            var metadata=JSON.parseObject(local.jdbc.queryForObject("select json_string from video",String.class));
+            assertEquals("local_capture",metadata.getString("video_id_source"));assertEquals("",metadata.getString("platform_video_id"));
+            assertEquals(1,local.jdbc.queryForObject("select count(*) from comment",Integer.class));
+            assertEquals("链接失败后保留的实际评论",local.jdbc.queryForObject("select comment_text from comment",String.class));
+        }
+    }
+
     @Test void actualMappersMergeRepeatedSnapshotsAndKeepDouyinRowsUnchanged() throws Exception {
         String user = "same.user", raw = "1234567890123456789";
         try (var local = new TikTokLocalStore(output.resolve("collection"))) {

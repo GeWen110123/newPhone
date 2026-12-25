@@ -77,9 +77,10 @@ public class TikTokStorageService {
     @Transactional(rollbackFor = Exception.class)
     public void saveLocationVideo(String serial,String place,Map<String,Object> captured) throws Exception {
         String key=TikTokLocationIdentity.key(place),uid=TikTokIdentity.videoKey(String.valueOf(captured.get("raw_id")));
-        String author=TikTokIdentity.username(String.valueOf(captured.get("author")));
+        String suppliedAuthor=Objects.toString(captured.get("author"),"");
+        String author=suppliedAuthor.isBlank()?"":TikTokIdentity.username(suppliedAuthor);
         AddressVideo old=addressVideos.selectAddressVideo(uid,key),row=new AddressVideo();
-        row.setUid(uid);row.setAddress(key);row.setDouyinId(TikTokIdentity.accountKey(author));row.setDevId(serial);
+        row.setUid(uid);row.setAddress(key);row.setDouyinId(author.isBlank()?null:TikTokIdentity.accountKey(author));row.setDevId(serial);
         row.setVideoIndex(old==null?((Number)captured.get("video_index")).longValue():old.getVideoIndex());
         row.setImagePath((String)captured.get("screenshot_path"));row.setVideoPath((String)captured.get("video_path"));row.setJsonPath((String)captured.get("json_path"));
         Map<String,Object> metadata=new LinkedHashMap<>();

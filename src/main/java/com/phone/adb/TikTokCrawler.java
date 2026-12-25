@@ -51,6 +51,44 @@ public class TikTokCrawler implements AutoCloseable {
         width = device.width(); height = device.height();
     }
 
+    @FunctionalInterface public interface CollectionStep { void run() throws Exception; }
+    @FunctionalInterface public interface CollectionRead<T> { T get() throws Exception; }
+
+    public boolean runStep(Map<String,Object> data, String stage, CollectionStep operation) throws Exception {
+        try { operation.run(); return true; }
+        catch (Exception error) {
+            rethrowDeviceFailure(error);
+            TikTokCollectionRecovery.record(data,stage,error);
+            return false;
+        }
+    }
+
+    public <T> T readStep(Map<String,Object> data,String stage,CollectionRead<T> operation,T fallback) throws Exception {
+        var value=new java.util.concurrent.atomic.AtomicReference<>(fallback);
+        runStep(data,stage,()->value.set(Objects.requireNonNullElse(operation.get(),fallback)));
+        return value.get();
+    }
+
+    private void rethrowDeviceFailure(Exception error) throws Exception {
+        if (TikTokCollectionRecovery.mustStop(error)) throw error;
+        try { device.currentPackage(); }
+        catch (Exception unavailable) {
+            if (TikTokCollectionRecovery.mustStop(unavailable)) throw unavailable;
+            throw new IllegalStateException("模拟器异常，无法读取当前应用",unavailable);
+        }
+    }
+
+    public Map<String,Object> accountOrFallback(String username) throws Exception {
+        try { return account(username); }
+        catch (Exception error) {
+            rethrowDeviceFailure(error);
+            Map<String,Object> profile=new LinkedHashMap<>();
+            profile.put("id",TikTokIdentity.username(username));profile.put("works_count","-1");
+            TikTokCollectionRecovery.record(profile,"获取账号资料",error);
+            return profile;
+        }
+    }
+
     void beginSearch(String expected) throws Exception {
         home();
         // 已在搜索页时直接复用输入框，不能反复返回后误入直播/推荐入口。
@@ -258,101 +296,125 @@ public class TikTokCrawler implements AutoCloseable {
 
     public Result videos(String username, String options, Map<String, Object> profile,
                          TikTokStorageService storage) throws Exception {
-        List<Video> previous = storage.videos(username);
+        Map<String,Object> roundErrors=new LinkedHashMap<>();
+        List<Video> previous = readStep(roundErrors,"读取已有作品",()->storage.videos(username),List.of());
         boolean six = options.contains("前六条");
-        long works = Long.parseLong(String.valueOf(profile.getOrDefault("works_count", "-1")));
+        long works = readStep(roundErrors,"读取作品数量",()->Long.parseLong(String.valueOf(profile.getOrDefault("works_count", "-1"))),-1L);
         int target = six ? (works >= 0 ? (int) Math.min(6, works) : 6)
                 : works >= 0 ? (int) Math.min(TikTokWorksCounter.LIMIT, works) : TikTokWorksCounter.LIMIT;
         Map<String, Video> saved = new LinkedHashMap<>();
         for (Video video : previous) saved.put(video.getUid(), video);
         if (target == 0) return new Result(List.of(), true, "TikTok 账号 "+TikTokIdentity.username(username)+" 无公开作品，作品数量为 0，任务已完成");
-        if (enough(previous, options, target)) {
+        if (readStep(roundErrors,"核验已有作品",()->enough(previous, options, target),false)) {
             if(!six && works<0)saveWorksCount(username,profile,new TikTokProfileStats.Count(TikTokWorksCounter.LIMIT,"collected_limit",true));
             return new Result(List.of(), true, "已达到目标条数");
         }
         if (page().has("This account is private", "此账号为私密账号", "这是私密账号")) {
             throw new IllegalStateException("TikTok 账号为私密账号，无法读取作品");
         }
-        openFirstVideo();
+        runStep(roundErrors,"打开首条作品",this::openFirstVideo);
         Set<String> visited = new HashSet<>();
         List<Map<String, Object>> collected = new ArrayList<>();
+        int processed=0;
         int configuredBatch = Integer.parseInt(AndroidCollector.setting("TIKTOK_BATCH_MAX_VIDEOS", "0"));
         int batchMax = configuredBatch>0?configuredBatch:Integer.MAX_VALUE;
         int accountMinutes = Integer.parseInt(AndroidCollector.setting("TIKTOK_ACCOUNT_SESSION_MINUTES", "0"));
         long deadline = accountMinutes <= 0 ? Long.MAX_VALUE : System.nanoTime() + Duration.ofMinutes(accountMinutes).toNanos();
         for (long scanned = 0; scanned < Math.max(30L, saved.size() + (long)(target==Integer.MAX_VALUE?batchMax:target)*4) && collected.size() < batchMax && System.nanoTime() < deadline; scanned++) {
-            TikTokUi ui = await(p -> !p.byId("dro", "like_count", "cn1", "comment_count").isBlank()
+            TikTokUi ui = readStep(roundErrors,"加载作品页面",()->await(p -> !p.byId("dro", "like_count", "cn1", "comment_count").isBlank()
                     || p.nodes().stream().anyMatch(n -> !TikTokUi.videoId(TikTokUi.label(n)).isEmpty())
-                    || confirmedProfile(p,username) && ownPostsSelected(p), "作品数据加载");
+                    || confirmedProfile(p,username) && ownPostsSelected(p), "作品数据加载"),nullPage());
             if(confirmedProfile(ui,username) && ownPostsSelected(ui)) {
                 worksCounts.remove(username);worksCountLookups.remove(username);
-                Map<String,Object> refreshed=saveProfile(username,ui);
+                Map<String,Object> refreshed=readStep(roundErrors,"刷新账号资料",()->saveProfile(username,ui),profile);
                 try{profile.putAll(refreshed);}catch(UnsupportedOperationException ignored){ }
-                storage.saveAccount(serial,username,refreshed);
+                runStep(roundErrors,"保存刷新后的账号资料",()->storage.saveAccount(serial,username,refreshed));
                 long confirmed=Long.parseLong(refreshed.get("works_count").toString());
                 int confirmedTarget=confirmed<0?(six?6:TikTokWorksCounter.LIMIT):(int)Math.min(six?6:TikTokWorksCounter.LIMIT,confirmed);
-                boolean complete=enough(storage.videos(username),options,confirmedTarget);
+                boolean complete=readStep(roundErrors,"核验主页作品结果",()->enough(storage.videos(username),options,confirmedTarget),false);
                 return new Result(collected,complete,complete?"已返回目标主页并核验作品总数，目标作品已采集完成":"已返回目标主页，但尚未核验全部作品已完成");
             }
-            // 分享链接只用于确认当前作品 ID，发布者名称差异不影响本次采集流程。
-            String rawId = currentVideo().id();
+            VideoIdentity identity=readStep(roundErrors,"读取当前作品",this::currentVideo,
+                    new VideoIdentity(TikTokIdentity.localVideoId(),"","",ui.photoPost(),"作品页面读取失败，使用本地采集编号"));
+            String rawId = identity.id();
             if (!visited.add(rawId)) break;
             String key = TikTokIdentity.videoKey(rawId);
             Video old = saved.get(key);
-            if (old != null && TikTokStorageService.complete(old, options)) {
+            if (old != null && readStep(roundErrors,"核验历史作品",()->TikTokStorageService.complete(old, options),false)) {
                 if (six && visited.size() >= target) break;
-                next(); continue;
+                runStep(roundErrors,"切换下一条作品",this::next); continue;
             }
             // 累计六条封顶；已满时只补采这六条，不再新增第七条。
             if (six && old == null && saved.size() >= target) {
                 if (visited.size() >= target) break;
-                next(); continue;
+                runStep(roundErrors,"切换下一条作品",this::next); continue;
             }
             Map<String, Object> video = metadata(ui);
+            identityMetadata(video,identity);
+            if(roundErrors.containsKey("collection_errors")) {
+                video.put("collection_errors",new LinkedHashMap<>((Map<?,?>)roundErrors.get("collection_errors")));
+                video.put("collection_has_errors",true);
+            }
             if (photoIds.contains(rawId) || ui.photoPost()) video.put("media_type", "photo");
             video.put("raw_id", rawId); video.put("uid", key);
             video.put("author", TikTokIdentity.username(username));
             video.put("video_index", old == null ? saved.size() + 1 : old.getVideoIndex());
             video.put("timestamp", java.time.Instant.now().toString());
-            video.put("screenshot_path", screenshot(TikTokPaths.screenshot(output,((Number)video.get("video_index")).intValue(),System.currentTimeMillis())));
-            if (options.contains("视频") && (old == null || !TikTokStorageService.complete(old, "视频"))) {
-                record(video, rawId);
+            runStep(video,"保存作品截图",()->video.put("screenshot_path", screenshot(TikTokPaths.screenshot(output,((Number)video.get("video_index")).intValue(),System.currentTimeMillis()))));
+            if (options.contains("视频") && (old == null || !readStep(video,"核验历史录屏",()->TikTokStorageService.complete(old, "视频"),false))) {
+                runStep(video,"录制当前作品",()->record(video, rawId));
             }
-            if (options.contains("评论") && (old == null || !TikTokStorageService.complete(old, "评论"))) {
+            if (options.contains("评论") && (old == null || !readStep(video,"核验历史评论",()->TikTokStorageService.complete(old, "评论"),false))) {
                 // 录屏先落库，评论继续在本次任务内完整获取；不读取跨轮次评论断点。
-                if (Boolean.TRUE.equals(video.get("recording_complete"))) storage.saveVideo(serial, username, video);
-                try { collectComments(video, rawId, storage, username); }
-                catch (Exception error) { storage.saveVideo(serial, username, video); throw error; }
+                if (Boolean.TRUE.equals(video.get("recording_complete"))) runStep(video,"保存录屏进度",()->storage.saveVideo(serial, username, video));
+                if(!runStep(video,"采集当前作品评论",()->collectComments(video, rawId, storage, username))) {
+                    video.put("comment_collection_finished",true);video.put("comments_complete",false);
+                }
             }
-            storage.saveVideo(serial, username, video);
-            JSONObject priorMetadata = old == null || old.getJsonString() == null ? new JSONObject() : JSON.parseObject(old.getJsonString());
+            video.put("collection_finished",true);
+            runStep(video,"保存当前作品",()->storage.saveVideo(serial, username, video));
+            runStep(video,"保存本地采集结果",()->captureSnapshot(video));
+            processed++;
+            JSONObject priorMetadata = readStep(video,"读取历史作品元数据",()->old == null || old.getJsonString() == null ? new JSONObject() : JSON.parseObject(old.getJsonString()),new JSONObject());
             long priorComments = priorMetadata.getLongValue("comments_imported_count");
             if (old != null && old.getContent() != null && old.getContent().startsWith("[")) {
-                priorComments = Math.max(priorComments, JSON.parseArray(old.getContent()).size());
+                priorComments = Math.max(priorComments, readStep(video,"读取历史评论",()->JSON.parseArray(old.getContent()).size(),0));
             }
             int capturedComments = video.get("comments") instanceof List<?> rows ? rows.size() : 0;
             boolean progress = old == null || Boolean.TRUE.equals(video.get("recording_complete"))
                     || capturedComments > priorComments
                     || Boolean.TRUE.equals(video.get("comments_complete")) && !priorMetadata.getBooleanValue("comments_complete");
             if (progress) collected.add(video);
-            List<Video> current = storage.videos(username);
+            List<Video> current = readStep(video,"读取本轮保存结果",()->storage.videos(username),new ArrayList<>(saved.values()));
             saved.clear(); for (Video row : current) saved.put(row.getUid(), row);
-            if (enough(current, options, target)) {
+            if (readStep(video,"核验本轮作品",()->enough(current, options, target),false)) {
                 if(!six && works<0)saveWorksCount(username,profile,new TikTokProfileStats.Count(TikTokWorksCounter.LIMIT,"collected_limit",true));
                 return new Result(collected, true, "目标作品已处理；评论按每个视频本次实际结果保存，不再补采");
             }
             // 前六条中评论未完成也只能补采这六条，不能继续进入第七条或推荐流。
-            if (six && visited.size() >= target) break;
+            if (visited.size() >= target) break;
             if (options.contains("评论") && device instanceof TikTokDevice.Adb
-                    && (Boolean.TRUE.equals(video.get("requires_device_reset")) || commentMemoryExceeded()))
-                restartAtNextVideo(username, visited.size());
+                    && (Boolean.TRUE.equals(video.get("requires_device_reset")) || readStep(video,"检查模拟器内存",this::commentMemoryExceeded,false)))
+                runStep(video,"恢复后定位下一条作品",()->restartAtNextVideo(username, visited.size()));
             else {
-                TikTokProgress.reportImportant("视频 "+rawId+" 本次结果已保存，正在切换下一条作品");
-                next();
+                TikTokProgress.reportImportant("视频 "+rawId+" 本次步骤已执行，正在切换下一条作品");
+                runStep(video,"切换下一条作品",this::next);
             }
         }
-        return new Result(collected, false, "本轮已保存 " + collected.size() + " 条，尚未确认全部完成");
+        return new Result(collected, false, "本轮已处理 " + processed + " 条，成功内容和失败原因按实际结果保存，尚未核验全部数据完整");
     }
+
+    private Path capturePath(String rawId) {
+        return output.resolve("videosDir").resolve("capture_"+TikTokIdentity.videoKey(rawId).substring(7)+".json");
+    }
+
+    void captureSnapshot(Map<String,Object> video) throws Exception {
+        Path file=capturePath(video.get("raw_id").toString());
+        video.put("capture_snapshot_path",DouyinPathUtils.webPath(file.toString()));
+        Files.writeString(file,JSON.toJSONString(video,true));
+    }
+
+    private static TikTokUi nullPage(){return new TikTokUi("<hierarchy/>");}
 
     private static boolean enough(List<Video> saved, String options, int target) {
         return target != Integer.MAX_VALUE && saved.stream().filter(v -> TikTokStorageService.complete(v, options))
@@ -376,54 +438,82 @@ public class TikTokCrawler implements AutoCloseable {
         new TikTokRecorder(device, serial, output).record(metadata, id);
     }
 
-    record VideoIdentity(String id,String author,String link,boolean photo) { }
+    record VideoIdentity(String id,String author,String link,boolean photo,String identificationError) {
+        VideoIdentity(String id,String author,String link,boolean photo){this(id,author,link,photo,"");}
+    }
     VideoIdentity currentVideo() throws Exception {
         String source = device.source();
         String visible = TikTokUi.videoId(source);
         if (!visible.isEmpty()) {
             return videoIdentity(source);
         }
-        String previousClipboard = clipboard();
+        Map<String,Object> errors=new LinkedHashMap<>();
+        VideoIdentity identity=null;
+        String link="";
         try {
+            String previousClipboard = clipboard();
             click(n -> n.getAttribute("content-desc").matches("(?is).*(?:分享视频|分享图片|分享作品|Share (?:video|photo|post)).*"), "作品分享入口");
             click(n -> text(n, "Copy link", "复制链接"), "复制作品链接");
-            String link = "";
             for (int i = 0; i < 8; i++) {
                 pause(300); link = clipboard();
                 if (!link.isBlank() && !link.equals(previousClipboard)) break;
             }
             if (link.isBlank() || link.equals(previousClipboard)) {
-                throw new IllegalStateException("复制链接未确认更新，停止以避免沿用上一条视频 ID");
+                throw new IllegalStateException("复制链接未更新，不沿用上一条作品 ID，改用本地采集编号");
             }
             closeSharePanel();
             String canonical;
             try {
                 canonical = TikTokUi.videoId(link).isEmpty() ? device.resolveShareLink(link) : link;
             } catch(Exception error) {
-                if(error instanceof InterruptedException || Thread.currentThread().isInterrupted())throw error;
+                if(TikTokCollectionRecovery.mustStop(error))throw error;
                 throw new IllegalStateException("确认作品 ID 失败：TikTok 分享短链接解析异常（模拟器设备网络）："+error.getMessage(),error);
             }
-            String id = TikTokUi.videoId(canonical);
-            if (id.isEmpty()) throw new IllegalStateException("未从 TikTok 作品分享链接确认视频 ID");
-            return videoIdentity(canonical);
+            identity=videoIdentity(canonical);
+        } catch (Exception error) {
+            rethrowDeviceFailure(error);
+            TikTokCollectionRecovery.record(errors,"读取作品链接和 ID",error);
         } finally {
-            closeSharePanel();
+            runStep(errors,"关闭分享面板",this::closeSharePanel);
         }
+        String warning=Objects.toString(errors.get("collection_errors"),"");
+        if(identity!=null)return new VideoIdentity(identity.id(),identity.author(),identity.link(),identity.photo(),warning);
+        boolean photo=new TikTokUi(source).photoPost();
+        String local=TikTokIdentity.localVideoId();if(photo)photoIds.add(local);
+        TikTokProgress.reportImportant("未读取到平台作品 ID，使用本地采集编号 "+local+"，继续当前作品");
+        return new VideoIdentity(local,"",link,photo,warning);
     }
 
     private VideoIdentity videoIdentity(String text) {
-        Matcher link=Pattern.compile("https://(?:[A-Za-z0-9-]+\\.)*tiktok\\.com/@([A-Za-z0-9_.]+)/(video|photo)/([0-9]{10,30})(?![0-9])").matcher(text);
-        if(!link.find())throw new IllegalStateException("未确认 TikTok 作品的发布者和链接");
-        boolean photo=link.group(2).equals("photo");String id=link.group(3);
+        String id=TikTokUi.videoId(text);
+        if(id.isEmpty())throw new IllegalStateException("当前内容未提供平台作品 ID，改用本地采集编号");
+        Matcher owner=Pattern.compile("/@([A-Za-z0-9_.]{1,24})/(?:video|photo)/",Pattern.CASE_INSENSITIVE).matcher(text);
+        String author=owner.find()?TikTokIdentity.username(owner.group(1)):"";
+        Matcher link=Pattern.compile("https?://(?:[A-Za-z0-9-]+\\.)*tiktok\\.com/[^\\s<>\"']+",Pattern.CASE_INSENSITIVE).matcher(text);
+        String url=link.find()?link.group():"";
+        boolean photo=Pattern.compile("/photo/"+id,Pattern.CASE_INSENSITIVE).matcher(text).find();
         if(photo)photoIds.add(id);
-        return new VideoIdentity(id,TikTokIdentity.username(link.group(1)),link.group(),photo);
+        return new VideoIdentity(id,author,url,photo);
+    }
+
+    void identityMetadata(Map<String,Object> video,VideoIdentity identity) {
+        boolean local=identity.id().startsWith("local-");
+        video.put("video_id_source",local?"local_capture":"platform");
+        video.put("platform_video_id",local?"":identity.id());
+        video.put("share_url",identity.link());video.put("source_author",identity.author());
+        video.put("capture_snapshot_path",DouyinPathUtils.webPath(capturePath(identity.id()).toString()));
+        if(!identity.identificationError().isBlank()) {
+            video.put("video_id_error",identity.identificationError());video.put("collection_has_errors",true);
+        }
     }
 
     Map<String,Object> publisher(String author) throws Exception {
         click(n->n.getAttribute("content-desc").matches("(?is).*(?: profile|的主页)$"),"作品发布者主页");
         try {
-            TikTokUi ui=readyProfile(author,await(p->confirmedProfile(p,author),"核对作品发布者",30000));
-            Map<String,Object> info=ui.profile(author);
+            TikTokUi opened=await(p->author.isBlank()?!p.username().isBlank():confirmedProfile(p,author),"读取作品发布者",30000);
+            String actual=author.isBlank()?opened.username():author;
+            TikTokUi ui=readyProfile(actual,opened);
+            Map<String,Object> info=ui.profile(actual);
             info.put("zhuye",screenshot(TikTokPaths.profile(output,"zhuye",UUID.randomUUID().toString())));
             String avatar=avatar(ui,device.screenshot(),"avatar_"+author);if(!avatar.isBlank())info.put("touxiang",avatar);
             return info;
@@ -504,8 +594,10 @@ public class TikTokCrawler implements AutoCloseable {
                         profileUpdated = profilesEnabled;
                         if (System.nanoTime()-lastFlush >= Duration.ofSeconds(30).toNanos()) {
                             commentMetadata(video,resultFile,comments,false,"in_progress",limit,profilesEnabled);
-                            if(video.containsKey("place_key"))storage.saveLocationVideo(serial,video.get("place_key").toString(),video);
-                            else storage.saveVideo(serial,username,video);
+                            runStep(video,"保存评论采集进度",()->{
+                                if(video.containsKey("place_key"))storage.saveLocationVideo(serial,video.get("place_key").toString(),video);
+                                else storage.saveVideo(serial,username,video);
+                            });
                             lastFlush = System.nanoTime();
                         }
                         if (profileUpdated) break;
@@ -573,9 +665,7 @@ public class TikTokCrawler implements AutoCloseable {
     }
 
     private static boolean fatalCommentError(Exception error) {
-        if (Thread.currentThread().isInterrupted() || error instanceof InterruptedException) return true;
-        String message=Objects.toString(error.getMessage(),"");
-        return message.contains("人工验证") || message.contains("登录") || message.contains("限制当前操作") || message.contains("采集已取消");
+        return TikTokCollectionRecovery.mustStop(error);
     }
 
     private static void commentMetadata(Map<String, Object> video, Path resultFile, Map<String, Map<String, Object>> comments,

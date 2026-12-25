@@ -37,12 +37,15 @@ public class TikTokTaskService {
         }
         String user = TikTokIdentity.username(username);
         try (TikTokCrawler crawler = open(serial)) {
-            Map<String, Object> profile = crawler.account(user);
-            storage.saveAccount(serial, user, profile);
+            Map<String, Object> profile = crawler.accountOrFallback(user);
+            boolean profileSaved=crawler.runStep(profile,"保存账号资料",()->storage.saveAccount(serial, user, profile));
             boolean withVideos = tags.contains("视频") || tags.contains("评论") || tags.contains("前六条");
-            if (!withVideos) return new TikTokCrawler.Result(List.of(profile), true, "TikTok 账号基本信息已保存");
+            if (!withVideos) {
+                boolean complete=profileSaved && !Boolean.TRUE.equals(profile.get("collection_has_errors"));
+                return new TikTokCrawler.Result(List.of(profile), complete, complete?"TikTok 账号基本信息已保存":"账号资料步骤已执行，失败原因已记录，未获取的字段保持缺失");
+            }
             TikTokCrawler.Result result = crawler.videos(user, tags, profile, storage);
-            storage.saveAccount(serial, user, profile);
+            crawler.runStep(profile,"保存最终账号资料",()->storage.saveAccount(serial, user, profile));
             return result;
         }
     }
@@ -61,23 +64,29 @@ public class TikTokTaskService {
              })) {
             log.setDouyinId(targetKey(username,task.getTags()));
             TikTokCrawler.Result result = crawl(serial, username, task.getTags());
-            task.setStatus(result.complete() ? "2" : "3");
-            log.setRuningDetail(result.message());
+            task.setStatus("2");
+            log.setRuningDetail((result.complete()?"":"本轮流程已结束，未核验全部数据完整；")+result.message());
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            task.setStatus("3");
-            log.setRuningDetail("TikTok 采集中断: " + e.getMessage());
+            boolean stopped=TikTokCollectionRecovery.mustStop(e);
+            task.setStatus(stopped?"3":"2");
+            log.setRuningDetail((stopped?"TikTok 采集中断: ":"TikTok 本轮流程已结束，部分步骤失败: ") + e.getMessage());
             LOG.log(Level.WARNING, "TikTok task=" + task.getId() + " device=" + serial, e);
         } finally {
             boolean interrupted = Thread.interrupted();
             try {
-                if (task.getId() != null) tasks.updateVideoTags(task);
-                logs.insertRunLog(log);
+                if (task.getId() != null) persistResult("任务状态",()->tasks.updateVideoTags(task));
+                persistResult("采集日志",()->logs.insertRunLog(log));
             } finally {
                 try { leases.release(lockKey, token); }
                 finally { if (interrupted) Thread.currentThread().interrupt(); }
             }
         }
+    }
+
+    private void persistResult(String action,Runnable write) {
+        try { write.run(); }
+        catch (RuntimeException error) { LOG.log(Level.WARNING,"TikTok 保存"+action+"失败，继续收尾",error); }
     }
 
     private static String targetKey(String target,String options){return options!=null && options.contains("地址")?TikTokLocationIdentity.key(target):TikTokIdentity.accountKey(target);}

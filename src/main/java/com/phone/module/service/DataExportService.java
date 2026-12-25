@@ -170,7 +170,7 @@ public class DataExportService {
         if (node.isObject()) {
             node.fields().forEachRemaining(field -> {
                 if (field.getValue().isTextual() && Set.of("avatar", "avatar_path", "touxiang", "zhuye",
-                        "screenshot_path", "profile_image", "image_path").contains(field.getKey())) {
+                        "screenshot_path", "profile_image", "image_path", "capture_snapshot_path").contains(field.getKey())) {
                     addFile(contents, field.getValue().asText(), "profile-attachment");
                 } else if (field.getValue().isContainerNode()) {
                     collectProfileFiles(contents, field.getValue());

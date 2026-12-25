@@ -73,9 +73,10 @@ class DataExportTest {
         byte[] rawVideo = {0, 1, 2, 3, -1, 7};
         Files.write(output.resolve("原始视频.mp4"), rawVideo);
         Files.writeString(output.resolve("评论.json"), "[{\"text\":\"原始评论😀\"}]", StandardCharsets.UTF_8);
+        Files.writeString(output.resolve("采集结果.json"), "{\"collection_finished\":true}", StandardCharsets.UTF_8);
         jdbc.update("update account set old_string=?,old_time=current_timestamp where douyin_id=?", "历史资料原文", "人员甲");
         jdbc.update("insert into video(uid,douyin_id,video_path,json_path,json_string,content) values(?,?,?,?,?,?)",
-                "video-1", "人员甲", "/profile/原始视频.mp4", "/profile/评论.json", "{\"likes\":100}", "原评论快照");
+                "video-1", "人员甲", "/profile/原始视频.mp4", "/profile/评论.json", "{\"likes\":100,\"capture_snapshot_path\":\"/profile/采集结果.json\"}", "原评论快照");
         jdbc.update("insert into ai_persona_profile(douyin_id,status,content,model) values(?,?,?,?)", "人员甲", "1", "# 画像\n中文正文😀", "test-model");
         jdbc.update("insert into account_ip(douyin_id,ip_address) values(?,?)", "人员甲", "上海");
         jdbc.update("insert into account_content(douyin_id,account_name,json_string,count,v_uid) values(?,?,?,?,?)",
@@ -107,7 +108,8 @@ class DataExportTest {
             JsonNode file = findFile(manifest, "/profile/原始视频.mp4");
             assertTrue(file.path("entry").asText().endsWith(".mp4"));
             assertArrayEquals(rawVideo, entries.get(file.path("entry").asText()));
-            assertEquals(3, manifest.path("files").size());
+            assertEquals(4, manifest.path("files").size());
+            assertEquals("EXPORTED",findFile(manifest,"/profile/采集结果.json").path("status").asText());
         }
     }
 

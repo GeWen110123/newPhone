@@ -58,6 +58,20 @@ class TikTokLocationTest {
         var task=new VideoTags();task.setDevId(DeviceProfiles.tiktokSerial());task.setTags("地址,视频,评论");task.setDouyinId("SENSO-JI");
         new TikTokTaskRouter(mock(TikTokTaskService.class)).namespaceNewTask(task);assertEquals("tiktok:place:SENSO-JI",task.getDouyinId());
     }
+    @Test void unidentifiedPublisherAndLocalIdStillKeepLocationVideoAndComments() throws Exception {
+        try(var local=new TikTokLocalStore(directory.resolve("unknown-publisher"))) {
+            String id=TikTokIdentity.localVideoId();
+            Map<String,Object> data=new LinkedHashMap<>();data.put("raw_id",id);data.put("author","");data.put("video_index",1);
+            data.put("video_id_source","local_capture");data.put("platform_video_id","");data.put("comment_collection_finished",true);
+            data.put("comments",List.of(Map.of("nickname","Visitor","text","实际地点作品评论")));
+            local.storage.saveLocationVideo("device","SENSO-JI",data);
+            var row=local.storage.locationVideos("SENSO-JI").get(0);
+            assertEquals("tiktok:"+id,row.getUid());assertNull(row.getDouyinId());
+            assertEquals(1,local.jdbc.queryForObject("select count(*) from comment",Integer.class));
+            assertTrue(TikTokStorageService.complete(row,"评论"));
+            assertFalse(TikTokStorageService.complete(row,"基本信息"));
+        }
+    }
     @Test void inaccessibleSearchCardsRequireAnExactDetailMatchBeforeAcceptingThePlace() throws Exception {
         var search=new TikTokUi("<hierarchy><n text='Places' selected='true' bounds='[769,114][898,174]'/><n resource-id='app:id/esy' text='SENSO-JI'/></hierarchy>");
         var wrong=new TikTokUi("<hierarchy><n resource-id='app:id/lwx' text='Other temple' bounds='[300,210][700,268]'/><n resource-id='app:id/lue' text='Tokyo'/></hierarchy>");

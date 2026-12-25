@@ -22,8 +22,11 @@ final class TikTokLocationCrawler {
         int configured=Integer.parseInt(AndroidCollector.setting("TIKTOK_LOCATION_MAX_POSTS","101"));
         int targetPosts=configured<=0?101:Math.min(101,configured);
         info.put("posts_target",targetPosts);
-        storage.saveLocation(serial,place,info);
-        if(options.contains("基本信息") || options.contains("评论")){collectReviews(place,info);storage.saveLocation(serial,place,info);}
+        session.runStep(info,"保存地点资料",()->storage.saveLocation(serial,place,info));
+        if(options.contains("基本信息") || options.contains("评论")){
+            session.runStep(info,"采集地点评价",()->collectReviews(place,info));
+            session.runStep(info,"保存地点评价",()->storage.saveLocation(serial,place,info));
+        }
         Map<String,AddressVideo> saved=new LinkedHashMap<>();for(AddressVideo row:storage.locationVideos(place))saved.put(row.getUid(),row);
         if(complete(saved.values(),options)>=targetPosts){if(targetPosts==101){info.put("works_count","101");info.put("works_count_capped",true);info.put("works_count_source","collected_limit");storage.saveLocation(serial,place,info);}return new TikTokCrawler.Result(List.of(),true,"地点 Posts 已达到本次采集目标");}
         List<Map<String,Object>> collected=new ArrayList<>();Set<String> seen=new HashSet<>();
@@ -31,39 +34,50 @@ final class TikTokLocationCrawler {
         for(int scanned=0;scanned<Math.max(40,saved.size()+targetPosts*4);scanned++) {
             TikTokUi ui=session.await(p->p.videoPage() || TikTokLocationUi.named(p,place),"地点作品加载",20000);
             if(!TikTokLocationUi.videoAt(ui,place))break;
-            TikTokCrawler.VideoIdentity identity=session.currentVideo();
-            session.await(p->TikTokLocationUi.videoAt(p,place),"分享操作后核对地点作品",15000);
+            TikTokCrawler.VideoIdentity identity=session.readStep(info,"读取地点作品 ID",session::currentVideo,
+                    new TikTokCrawler.VideoIdentity(TikTokIdentity.localVideoId(),"","",ui.photoPost(),"作品 ID 读取失败"));
+            session.runStep(info,"分享后恢复地点作品",()->session.await(p->TikTokLocationUi.videoAt(p,place),"分享操作后核对地点作品",15000));
             if(!seen.add(identity.id()))break;
             String uid=TikTokIdentity.videoKey(identity.id());AddressVideo old=saved.get(uid);
             if(old!=null && TikTokStorageService.complete(old,options)){next();continue;}
             Map<String,Object> video=session.metadata(session.page());
+            session.identityMetadata(video,identity);
             video.put("raw_id",identity.id());video.put("uid",uid);video.put("author",identity.author());video.put("share_url",identity.link());
             video.put("place_key",key);video.put("place_name",info.get("address"));video.put("place_region",info.get("region"));
             video.put("location_membership_source","posts_feed_and_video_place_badge");video.put("video_index",old==null?saved.size()+1:old.getVideoIndex());
             video.put("timestamp",java.time.Instant.now().toString());if(identity.photo())video.put("media_type","photo");
-            video.put("screenshot_path",session.screenshot(TikTokPaths.screenshot(output,((Number)video.get("video_index")).intValue(),System.currentTimeMillis())));
-            if(options.contains("基本信息")) {
-                Map<String,Object> publisher=session.publisher(identity.author());storage.saveAccount(serial,identity.author(),publisher);video.put("publisher_info",publisher);
-                if(!TikTokLocationUi.videoAt(session.page(),place))throw new IllegalStateException("发布者主页返回后未确认原地点作品");
+            session.runStep(video,"保存地点作品截图",()->video.put("screenshot_path",session.screenshot(TikTokPaths.screenshot(output,((Number)video.get("video_index")).intValue(),System.currentTimeMillis()))));
+            if(options.contains("基本信息") || identity.author().isBlank()) {
+                session.runStep(video,"读取地点作品发布者",()->{
+                    Map<String,Object> publisher=session.publisher(identity.author());
+                    String actual=Objects.toString(publisher.get("id"),"");
+                    video.put("author",actual);video.put("publisher_info",publisher);
+                    session.runStep(video,"保存作品发布者资料",()->storage.saveAccount(serial,actual,publisher));
+                });
             }
-            if(options.contains("视频") && (old==null || !TikTokStorageService.complete(old,"视频")))session.record(video,identity.id());
+            if(options.contains("视频") && (old==null || !TikTokStorageService.complete(old,"视频")))session.runStep(video,"录制地点作品",()->session.record(video,identity.id()));
             if(options.contains("评论") && (old==null || !TikTokStorageService.complete(old,"评论"))) {
-                if(Boolean.TRUE.equals(video.get("recording_complete")))storage.saveLocationVideo(serial,place,video);
-                try{session.collectComments(video,identity.id(),storage,identity.author());}
-                catch(Exception error){storage.saveLocationVideo(serial,place,video);throw error;}
+                if(Boolean.TRUE.equals(video.get("recording_complete")))session.runStep(video,"保存地点录屏进度",()->storage.saveLocationVideo(serial,place,video));
+                if(!session.runStep(video,"采集地点作品评论",()->session.collectComments(video,identity.id(),storage,Objects.toString(video.get("author"),"")))) {
+                    video.put("comment_collection_finished",true);video.put("comments_complete",false);
+                }
             }
-            storage.saveLocationVideo(serial,place,video);collected.add(video);
-            saved.clear();for(AddressVideo row:storage.locationVideos(place))saved.put(row.getUid(),row);
-            storage.saveLocation(serial,place,info);
+            video.put("collection_finished",true);
+            session.runStep(video,"保存地点作品",()->storage.saveLocationVideo(serial,place,video));
+            session.runStep(video,"保存地点作品本地结果",()->session.captureSnapshot(video));collected.add(video);
+            var current=session.readStep(video,"读取地点保存结果",()->storage.locationVideos(place),new ArrayList<>(saved.values()));
+            saved.clear();for(AddressVideo row:current)saved.put(row.getUid(),row);
+            session.runStep(info,"保存地点采集进度",()->storage.saveLocation(serial,place,info));
             if(complete(saved.values(),options)>=targetPosts) {
                 if(targetPosts==101){info.put("works_count","101");info.put("works_count_capped",true);info.put("works_count_source","collected_limit");storage.saveLocation(serial,place,info);}
                 return new TikTokCrawler.Result(collected,true,"地点 Posts 已达到本次目标 "+targetPosts+" 条，评论按每条本次实际结果保存");
             }
+            if(collected.size()>=targetPosts)break;
             TikTokProgress.reportImportant("地点 "+info.get("address")+" 当前作品已保存，正在进入下一条 Posts 作品");
             if(Boolean.TRUE.equals(video.get("requires_device_reset"))) {
                 if("device_memory_pressure".equals(video.get("comments_end_reason"))){device.resetUi();session.shell("am","force-stop",DeviceProfiles.appPackage(serial));device.activate(DeviceProfiles.appPackage(serial));Thread.sleep(3000);}
                 open(place);if(!enterPosts(place))break;seen.clear();
-            }else next();
+            }else session.runStep(video,"切换下一条地点作品",this::next);
         }
         return new TikTokCrawler.Result(collected,false,"地点 Posts 本轮结果已保存，尚未核验达到目标或列表末尾");
     }
@@ -143,7 +157,7 @@ final class TikTokLocationCrawler {
                 }
             }
         } catch(Exception error) {
-            if(error instanceof InterruptedException || Thread.currentThread().isInterrupted())throw error;
+            if(TikTokCollectionRecovery.mustStop(error))throw error;
             info.put("reviews_error",Objects.toString(error.getMessage(),error.getClass().getSimpleName()));reason="error";
         } finally {
             info.put("comments",new ArrayList<>(rows.values()));info.put("reviews_complete",complete);info.put("reviews_collection_finished",true);info.put("reviews_end_reason",reason);

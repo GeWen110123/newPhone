@@ -358,8 +358,10 @@ class TikTokCrawlerTest {
             assertEquals(6, result.videos().size()); assertEquals(6, saved.size());
             assertTrue(result.complete(), "Six finished passes are done even when individual comment lists are partial"); assertEquals(5, device.videoIndex);
             try(var files=Files.list(directory.resolve("videosDir"))) {
-                var results=files.filter(p->p.toString().endsWith(".json")).toList();
+                var artifacts=files.toList();
+                var results=artifacts.stream().filter(p->p.getFileName().toString().startsWith("comments_") && p.toString().endsWith(".json")).toList();
                 assertEquals(6,results.size());
+                assertEquals(6,artifacts.stream().filter(p->p.getFileName().toString().startsWith("capture_") && p.toString().endsWith(".json")).count());
                 for(Path file:results) assertTrue(com.alibaba.fastjson.JSON.parseObject(Files.readString(file)).getBooleanValue("collection_finished"), "Files are final one-pass results, never continuation checkpoints");
             }
         } finally {
@@ -478,13 +480,115 @@ class TikTokCrawlerTest {
         }
     }
 
-    @Test void deviceLinkFailureReportsTheNetworkStageAndDoesNotSaveGuessedVideo() throws Exception {
+    @Test void deviceLinkFailureUsesAnExplicitLocalIdAndStillCollectsCurrentVideo() throws Exception {
         var device=new ShortLinkDevice();device.stage="profile";device.networkFailure=true;
         var storage=mock(TikTokStorageService.class);
+        List<Video> saved=new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call->List.copyOf(saved));
+        doAnswer(call->{
+            Map<String,Object> data=call.getArgument(2);var row=new Video();row.setUid(data.get("uid").toString());
+            row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(data));saved.add(row);return null;
+        }).when(storage).saveVideo(anyString(),anyString(),anyMap());
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
-            var error=assertThrows(IllegalStateException.class,()->crawler.videos("same.user","前六条",Map.of("works_count","1"),storage));
-            assertTrue(error.getMessage().contains("分享短链接解析异常（模拟器设备网络）"));
-            assertTrue(error.getMessage().contains("Connect timed out"));
+            var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","1"),storage);
+            assertTrue(result.complete());assertEquals(1,result.videos().size());
+            var video=result.videos().get(0);
+            assertTrue(video.get("raw_id").toString().matches("local-[a-f0-9]{32}"));
+            assertEquals("local_capture",video.get("video_id_source"));assertEquals("",video.get("platform_video_id"));
+            assertTrue(video.get("video_id_error").toString().contains("Connect timed out"));
+            assertEquals(true,video.get("comment_collection_finished"));
+            assertEquals(0,device.videoIndex);assertEquals(1,saved.size());
+            assertTrue(Files.isRegularFile(TikTokPaths.comments(directory,DeviceProfiles.tiktokSerial(),video.get("raw_id").toString())));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"/video/1234567890123456789","https://www.tiktok.com/share?item_id=1234567890123456789",
+            "https://www.tiktok.com/share?aweme_id=1234567890123456789","https://www.tiktok.com/embed/1234567890123456789"})
+    void missingPublisherAndCanonicalLinkDoNotPreventSavingTheActualVideoId(String link) throws Exception {
+        var device=new FixtureDevice() {
+            @Override public String source(){return stage.equals("video")?
+                    "<hierarchy><n text='"+link+"'/><n resource-id='app:id/cn1' text='0'/></hierarchy>":super.source();}
+        };
+        device.stage="profile";
+        var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        saved.setJsonString("{\"comment_collection_finished\":true}");
+        when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","1"),storage);
+            assertTrue(result.complete());assertEquals(1,result.videos().size());
+            assertEquals("1234567890123456789",result.videos().get(0).get("raw_id"));
+            assertEquals("platform",result.videos().get(0).get("video_id_source"));
+            assertEquals(true,result.videos().get(0).get("comment_collection_finished"));
+            assertEquals(0,device.videoIndex);
+            verify(storage).saveVideo(eq(DeviceProfiles.tiktokSerial()),eq("same.user"),anyMap());
+        }
+    }
+
+    @Test void unparseableResolvedLinkUsesLocalIdWithoutSkippingTheCurrentVideo() throws Exception {
+        var device=new ShortLinkDevice();device.stage="video";device.canonical="https://www.tiktok.com/share/unidentified";
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var first=crawler.currentVideo();
+            assertTrue(first.id().startsWith("local-"));assertTrue(first.identificationError().contains("作品 ID"));
+            assertFalse(device.sharing);assertEquals(0,device.videoIndex);
+        }
+    }
+
+    @Test void unchangedClipboardNeverReusesThePreviousVideoButStillKeepsTheCurrentCapture() throws Exception {
+        var device=new ShortLinkDevice() {
+            @Override public String shell(String... args) {
+                if(args.length>1 && args[0].equals("am") && args[1].equals("broadcast"))
+                    return "Broadcast completed: data=\""+Base64.getEncoder().encodeToString(
+                            "https://www.tiktok.com/@old/video/1234567890123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8))+"\"";
+                return super.shell(args);
+            }
+        };
+        device.stage="video";
+        try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
+            var identity=crawler.currentVideo();
+            assertTrue(identity.id().startsWith("local-"));assertTrue(identity.identificationError().contains("复制链接未更新"));
+            assertFalse(device.sharing);assertEquals(0,device.videoIndex);
+        }
+    }
+
+    @Test void ordinaryScreenshotRecordingAndSaveErrorsStillRunCommentsAndTheNextVideo() throws Exception {
+        var device=new FixtureDevice() {
+            @Override public byte[] screenshot(){if(videoIndex==0)throw new IllegalStateException("截图文件写入失败");return super.screenshot();}
+        };
+        device.stage="profile";
+        var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
+        when(storage.videos("same.user")).thenAnswer(call->List.copyOf(saved));
+        doAnswer(call->{
+            Map<String,Object> data=call.getArgument(2);
+            if(data.get("raw_id").equals("1234567890123456789"))throw new IllegalStateException("数据库临时不可用");
+            var row=new Video();row.setUid(data.get("uid").toString());row.setJsonString(com.alibaba.fastjson.JSON.toJSONString(data));saved.add(row);return null;
+        }).when(storage).saveVideo(anyString(),anyString(),anyMap());
+        try(var crawler=spy(new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory))) {
+            doThrow(new IllegalStateException("FFmpeg 合并失败")).when(crawler).record(anyMap(),anyString());
+            var result=crawler.videos("same.user","视频,评论,前六条",Map.of("works_count","2"),storage);
+            assertEquals(2,result.videos().size());assertEquals(1,device.videoIndex);
+            assertFalse(result.complete(),"失败记录不能伪报为数据完整");
+            var first=result.videos().get(0);
+            assertEquals(true,first.get("comment_collection_finished"));assertEquals(true,first.get("collection_finished"));
+            var errors=(Map<?,?>)first.get("collection_errors");
+            assertTrue(errors.containsKey("保存作品截图"));assertTrue(errors.containsKey("录制当前作品"));assertTrue(errors.containsKey("保存当前作品"));
+            verify(crawler,times(2)).record(anyMap(),anyString());
+            verify(crawler,times(2)).collectComments(anyMap(),anyString(),eq(storage),eq("same.user"));
+            assertEquals(1,saved.size());
+            var snapshot=com.alibaba.fastjson.JSON.parseObject(Files.readString(directory.resolve("videosDir/capture_1234567890123456789.json")));
+            assertTrue(snapshot.getJSONObject("collection_errors").containsKey("保存当前作品"));
+            assertTrue(snapshot.getBooleanValue("comment_collection_finished"));
+        }
+    }
+
+    @Test void emulatorDisconnectionStillStopsBeforeCommentsOrFollowingVideos() throws Exception {
+        var device=new FixtureDevice();device.stage="profile";
+        var storage=mock(TikTokStorageService.class);when(storage.videos("same.user")).thenReturn(List.of());
+        try(var crawler=spy(new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory))) {
+            doThrow(new IllegalStateException("ADB 操作失败: device offline")).when(crawler).record(anyMap(),anyString());
+            var failure=assertThrows(IllegalStateException.class,()->crawler.videos("same.user","视频,评论,前六条",Map.of("works_count","2"),storage));
+            assertTrue(failure.getMessage().contains("device offline"));assertEquals(0,device.videoIndex);
+            verify(crawler,never()).collectComments(anyMap(),anyString(),any(),anyString());
             verify(storage,never()).saveVideo(anyString(),anyString(),anyMap());
         }
     }

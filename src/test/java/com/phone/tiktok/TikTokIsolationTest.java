@@ -108,7 +108,7 @@ class TikTokIsolationTest {
         var worker = spy(new TikTokTaskService(leases, tasks, logs, mock(TikTokStorageService.class)));
         AutoCloseable renewal = mock(AutoCloseable.class);
         when(leases.keepAlive("key", "token")).thenReturn(renewal);
-        doThrow(new IllegalStateException("未登录")).when(worker).crawl(anyString(), anyString(), anyString());
+        doThrow(new IllegalStateException("TikTok ADB 设备离线")).when(worker).crawl(anyString(), anyString(), anyString());
         VideoTags task = new VideoTags(); task.setId(12L); task.setTags("基本信息");
         worker.execute(DeviceProfiles.tiktokSerial(), "some.user", task, "key", "token");
         assertEquals("3", task.getStatus());
@@ -116,7 +116,7 @@ class TikTokIsolationTest {
         verify(logs).insertRunLog(any());
     }
 
-    @Test void incompleteSingleRunFailsWithoutRequeueingContinuation() throws Exception {
+    @Test void incompleteSingleRunFinishesWithWarningsWithoutPausingOrRequeueing() throws Exception {
         DeviceLeaseService leases=mock(DeviceLeaseService.class);
         IVideoTagsService tasks=mock(IVideoTagsService.class);
         IRunLogService logs=mock(IRunLogService.class);
@@ -126,8 +126,21 @@ class TikTokIsolationTest {
                 .when(worker).crawl(anyString(),anyString(),anyString());
         VideoTags task=new VideoTags(); task.setId(5558L); task.setTags("视频,评论,前六条"); task.setRunNum(1L);
         worker.execute(DeviceProfiles.tiktokSerial(),"yua_mikami",task,"key","token");
-        assertEquals("3",task.getStatus()); assertEquals(1L,task.getRunNum());
+        assertEquals("2",task.getStatus()); assertEquals(1L,task.getRunNum());
+        verify(logs).insertRunLog(argThat(log->log.getRuningDetail().contains("未核验全部数据完整")));
         verify(tasks).updateVideoTags(task); verify(leases).release("key","token");
+    }
+
+    @Test void anOrdinaryEscapedCollectionErrorDoesNotPauseTheTaskOrRetainItsDeviceLease() throws Exception {
+        var leases=mock(DeviceLeaseService.class);var tasks=mock(IVideoTagsService.class);var logs=mock(IRunLogService.class);
+        var worker=spy(new TikTokTaskService(leases,tasks,logs,mock(TikTokStorageService.class)));
+        when(leases.keepAlive("key","token")).thenReturn(()->{});
+        doThrow(new IllegalStateException("页面字段读取失败")).when(worker).crawl(anyString(),anyString(),anyString());
+        var task=new VideoTags();task.setId(1L);task.setTags("视频,评论");
+        worker.execute(DeviceProfiles.tiktokSerial(),"same.user",task,"key","token");
+        assertEquals("2",task.getStatus());verify(leases).release("key","token");
+        verify(tasks).updateVideoTags(task);
+        verify(logs).insertRunLog(argThat(log->log.getRuningDetail().contains("部分步骤失败") && !log.getRuningDetail().contains("采集中断")));
     }
 
     @Test void transitionLogsAreSavedImmediatelyAndDoNotLeakToTheNextWorker() throws Exception {
