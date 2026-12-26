@@ -75,7 +75,7 @@ public class TikTokTaskService {
         } finally {
             boolean interrupted = Thread.interrupted();
             try {
-                if (task.getId() != null) persistResult("任务状态",()->tasks.updateVideoTags(task));
+                if (task.getId() != null) persistResult("任务状态",()->{TikTokTaskRouter.normalizeTask(task);tasks.updateVideoTags(task);});
                 persistResult("采集日志",()->logs.insertRunLog(log));
             } finally {
                 try { leases.release(lockKey, token); }

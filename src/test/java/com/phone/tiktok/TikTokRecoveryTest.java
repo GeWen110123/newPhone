@@ -71,7 +71,7 @@ class TikTokRecoveryTest {
     @Test void localCaptureIdsHaveTheirOwnNamespaceAndDoNotPretendToBePlatformIds() {
         String first=TikTokIdentity.localVideoId(),second=TikTokIdentity.localVideoId();
         assertNotEquals(first,second);assertTrue(first.matches("local-[a-f0-9]{32}"));
-        assertEquals("tiktok:"+first,TikTokIdentity.videoKey(first));
+        assertEquals(first,TikTokIdentity.videoKey(first));
         assertThrows(IllegalArgumentException.class,()->TikTokIdentity.videoKey("local-../../escape"));
     }
 }

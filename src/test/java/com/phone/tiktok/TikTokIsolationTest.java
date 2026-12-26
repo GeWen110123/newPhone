@@ -59,12 +59,12 @@ class TikTokIsolationTest {
         DouyinVideoService proxy = factory.getProxy();
         VideoTags task = new VideoTags();
         String serial = DeviceProfiles.tiktokSerial();
-        proxy.asyncCrawlTask(serial, "tiktok:same.user", task, "key", "token");
-        verify(tiktok).execute(serial, "tiktok:same.user", task, "key", "token");
+        proxy.asyncCrawlTask(serial, "same.user", task, "key", "token");
+        verify(tiktok).execute(serial, "same.user", task, "key", "token");
         verifyNoInteractions(original);
     }
 
-    @Test void taskNamespaceChangesOnlyTikTokRequests() {
+    @Test void taskNormalizationChangesOnlyTikTokRequests() {
         var router = new TikTokTaskRouter(mock(TikTokTaskService.class));
         VideoTags douyin = new VideoTags(); douyin.setDevId("emulator-5554"); douyin.setDouyinId("same.user");
         router.namespaceNewTask(douyin);
@@ -72,12 +72,12 @@ class TikTokIsolationTest {
         VideoTags tiktok = new VideoTags(); tiktok.setDevId(DeviceProfiles.tiktokSerial());
         tiktok.setDouyinId(" @Same.User,tiktok:same.user,another ");
         router.namespaceNewTask(tiktok);
-        assertEquals("tiktok:same.user,tiktok:another", tiktok.getDouyinId());
+        assertEquals("same.user,another", tiktok.getDouyinId());
     }
 
-    @Test void namespacePreventsSameIdFromOverwritingDouyin() {
-        assertEquals("tiktok:same.user", TikTokIdentity.accountKey("@Same.User"));
-        assertEquals("tiktok:1234567890123456789", TikTokIdentity.videoKey("1234567890123456789"));
+    @Test void rawIdentifiersStillRejectUnsafeInputs() {
+        assertEquals("same.user", TikTokIdentity.accountKey("@Same.User"));
+        assertEquals("1234567890123456789", TikTokIdentity.videoKey("1234567890123456789"));
         assertThrows(IllegalArgumentException.class, () -> TikTokIdentity.username("name;input tap 1 1"));
         assertThrows(IllegalArgumentException.class, () -> TikTokIdentity.videoKey("description-hash"));
     }
@@ -92,7 +92,7 @@ class TikTokIsolationTest {
     }
 
     @Test void incompleteOrUnknownMediaCannotBeMarkedComplete() {
-        Video video = new Video(); video.setUid("tiktok:1234567890123456789");
+        Video video = new Video(); video.setUid("1234567890123456789");
         video.setJsonString("{\"comments_complete\":false,\"recording_complete\":false}");
         assertFalse(TikTokStorageService.complete(video, "视频,评论"));
         video.setVideoPath("/profile/tiktok/video.mp4");

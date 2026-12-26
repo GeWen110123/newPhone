@@ -405,7 +405,7 @@ public class TikTokCrawler implements AutoCloseable {
     }
 
     private Path capturePath(String rawId) {
-        return output.resolve("videosDir").resolve("capture_"+TikTokIdentity.videoKey(rawId).substring(7)+".json");
+        return output.resolve("videosDir").resolve("capture_"+TikTokIdentity.videoKey(rawId)+".json");
     }
 
     void captureSnapshot(Map<String,Object> video) throws Exception {

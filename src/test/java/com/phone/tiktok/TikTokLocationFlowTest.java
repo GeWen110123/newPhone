@@ -138,7 +138,7 @@ class TikTokLocationFlowTest {
             doAnswer(call->{Map<String,Object> data=call.getArgument(0);data.put("comments",List.of());data.put("comment_collection_finished",true);data.put("comments_complete",true);return null;})
                     .when(session).collectComments(anyMap(),anyString(),any(),anyString());
             when(storage.locationVideos(anyString())).thenAnswer(call->new ArrayList<>(saved.values()));
-            doAnswer(call->{Map<String,Object> data=call.getArgument(2);var row=new AddressVideo();row.setUid(data.get("uid").toString());row.setDouyinId("tiktok:publisher");row.setJsonString(JSON.toJSONString(data));saved.put(row.getUid(),row);return null;})
+            doAnswer(call->{Map<String,Object> data=call.getArgument(2);var row=new AddressVideo();row.setUid(data.get("uid").toString());row.setDouyinId("publisher");row.setJsonString(JSON.toJSONString(data));saved.put(row.getUid(),row);return null;})
                     .when(storage).saveLocationVideo(anyString(),anyString(),anyMap());
             location=spy(new TikTokLocationCrawler(session,device,"device",directory));
             doReturn(info).when(location).open("SENSO-JI");

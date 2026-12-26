@@ -30,7 +30,7 @@ public final class TikTokPaths {
         return Files.createDirectories(directory);
     }
     public static Path comments(Path root,String serial,String rawId) throws IOException {
-        String id=TikTokIdentity.videoKey(rawId).substring("tiktok:".length());
+        String id=TikTokIdentity.videoKey(rawId);
         return area(root,"videosDir").resolve("comments_"+(serial+"_"+id).replaceAll("[^a-zA-Z0-9_-]","_")+".json");
     }
 }

@@ -15,10 +15,10 @@ import static org.mockito.Mockito.*;
 
 class TikTokLocationTest {
     @TempDir Path directory;
-    @Test void locationNamesHaveAnIndependentNamespaceAndNeverBecomeUsernames(){
-        assertEquals("tiktok:place:SENSO-JI",TikTokLocationIdentity.key("SENSO-JI"));
+    @Test void locationNamesUseRawValuesAndNeverBecomeUsernames(){
+        assertEquals("SENSO-JI",TikTokLocationIdentity.key("SENSO-JI"));
         assertEquals("SENSO-JI",TikTokLocationIdentity.query("tiktok:place:Tokyo|SENSO-JI"));
-        assertEquals("tiktok:place:SENSO-JI",TikTokLocationIdentity.key("tiktok:place:SENSO-JI"));
+        assertEquals("SENSO-JI",TikTokLocationIdentity.key("tiktok:place:SENSO-JI"));
         assertThrows(IllegalArgumentException.class,()->TikTokIdentity.username("SENSO-JI"));
         assertFalse(TikTokLocationIdentity.matches("","SENSO-JI"));
     }
@@ -28,6 +28,7 @@ class TikTokLocationTest {
         var profile=TikTokLocationUi.profile(ui,"SENSO-JI");
         assertEquals("772",profile.get("comments_count"));assertEquals("-1",profile.get("works_count"));assertEquals("4.4",profile.get("score"));
         assertEquals("Taito, Tokyo, Japan",profile.get("region"));
+        assertEquals("",profile.get("nickname"));assertEquals("SENSO-JI",profile.get("id"));
     }
     @Test void onlyPostsCardsAreSelectedAndTheirVideoMustRetainTheExpectedPlace(){
         var ui=new TikTokUi("<hierarchy><n resource-id='app:id/cover' bounds='[0,100][300,400]' text='Review photo'/><n text='Activities'/>"
@@ -62,23 +63,23 @@ class TikTokLocationTest {
     }
     @Test void actualAddressMappersKeepPublisherPlaceAndCommentRelationsSeparate() throws Exception {
         try(var local=new TikTokLocalStore(directory.resolve("location"))) {
-            local.jdbc.update("insert into account(douyin_id,json_string) values('SENSO-JI','DOUYIN_LOCATION')");
+            local.jdbc.update("insert into account(douyin_id,json_string) values('Other location','DOUYIN_LOCATION')");
             local.storage.saveLocation("192.168.0.27:5555","SENSO-JI",Map.of("address","SENSO-JI","score","4.4","comments_count","772"));
             var data=new LinkedHashMap<String,Object>();data.put("raw_id","1234567890123456789");data.put("author","actual.publisher");data.put("video_index",1);
             data.put("comment_collection_finished",true);data.put("comments",List.of(Map.of("nickname","Commenter","text","Actual video comment","time","1d")));
             local.storage.saveLocationVideo("192.168.0.27:5555","SENSO-JI",data);local.storage.saveLocationVideo("192.168.0.27:5555","SENSO-JI",data);
             assertEquals(1,local.jdbc.queryForObject("select count(*) from address_video",Integer.class));
-            assertEquals("tiktok:actual.publisher",local.jdbc.queryForObject("select douyin_id from address_video",String.class));
-            assertEquals("tiktok:place:SENSO-JI",local.jdbc.queryForObject("select address from address_video",String.class));
+            assertEquals("actual.publisher",local.jdbc.queryForObject("select douyin_id from address_video",String.class));
+            assertEquals("SENSO-JI",local.jdbc.queryForObject("select address from address_video",String.class));
             assertEquals(1,local.jdbc.queryForObject("select count(*) from comment",Integer.class));assertEquals(0,local.jdbc.queryForObject("select count(*) from video",Integer.class));
-            assertEquals("DOUYIN_LOCATION",local.jdbc.queryForObject("select json_string from account where douyin_id='SENSO-JI'",String.class));
+            assertEquals("DOUYIN_LOCATION",local.jdbc.queryForObject("select json_string from account where douyin_id='Other location'",String.class));
             assertTrue(TikTokStorageService.complete(local.storage.locationVideos("SENSO-JI").get(0),"评论"));
             assertEquals(1,JSON.parseObject(local.storage.locationVideos("SENSO-JI").get(0).getJsonString()).getIntValue("comments_imported_count"));
         }
     }
     @Test void namespaceRoutingAcceptsHyphenatedLocationsOnTheTikTokDevice(){
         var task=new VideoTags();task.setDevId(DeviceProfiles.tiktokSerial());task.setTags("地址,视频,评论");task.setDouyinId("SENSO-JI");
-        new TikTokTaskRouter(mock(TikTokTaskService.class)).namespaceNewTask(task);assertEquals("tiktok:place:SENSO-JI",task.getDouyinId());
+        new TikTokTaskRouter(mock(TikTokTaskService.class)).namespaceNewTask(task);assertEquals("SENSO-JI",task.getDouyinId());
     }
     @Test void unidentifiedPublisherAndLocalIdStillKeepLocationVideoAndComments() throws Exception {
         try(var local=new TikTokLocalStore(directory.resolve("unknown-publisher"))) {
@@ -88,7 +89,7 @@ class TikTokLocationTest {
             data.put("comments",List.of(Map.of("nickname","Visitor","text","实际地点作品评论")));
             local.storage.saveLocationVideo("device","SENSO-JI",data);
             var row=local.storage.locationVideos("SENSO-JI").get(0);
-            assertEquals("tiktok:"+id,row.getUid());assertNull(row.getDouyinId());
+            assertEquals(id,row.getUid());assertNull(row.getDouyinId());
             assertEquals(1,local.jdbc.queryForObject("select count(*) from comment",Integer.class));
             assertTrue(TikTokStorageService.complete(row,"评论"));
             assertFalse(TikTokStorageService.complete(row,"基本信息"));

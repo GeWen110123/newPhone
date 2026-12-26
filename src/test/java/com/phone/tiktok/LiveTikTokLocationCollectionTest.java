@@ -57,7 +57,7 @@ class LiveTikTokLocationCollectionTest {
                 var device=new TikTokDevice.Adb(serial);var crawler=new TikTokCrawler(device,serial,output.resolve("tiktok"))) {
                 var audit=new Audit(local,output,place);
                 for(String uid:AndroidCollector.setting("TIKTOK_LOCATION_COLLECTION_RETRY_UIDS","").split(","))if(!uid.isBlank()) {
-                    assertTrue(uid.matches("tiktok:(?:[0-9]{10,30}|local-[0-9a-f]{32})"));
+                    assertTrue(uid.matches("(?:[0-9]{10,30}|local-[0-9a-f]{32})"));
                     local.jdbc.update("delete from comment where uid=?",uid);
                     local.jdbc.update("delete from address_video where uid=?",uid);
                 }

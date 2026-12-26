@@ -16,7 +16,7 @@ final class TikTokLocationUi {
         String title=ui.nodes().stream().filter(n->id(n,"lwx","poi_name","place_name") && TikTokLocationIdentity.matches(TikTokUi.label(n),expected)).map(TikTokUi::label).findFirst().orElse(TikTokLocationIdentity.query(expected));
         String region=ui.byId("lue","place_address");
         info.put("id",TikTokLocationIdentity.key(expected));info.put("platform","tiktok");info.put("target_type","location");
-        info.put("address",title);info.put("nickname",title);info.put("region",region);info.put("location_address",region);
+        info.put("address",title);info.put("nickname","");info.put("region",region);info.put("location_address",region);
         info.put("score",ui.byId("lxq","place_rating"));
         Matcher reviews=Pattern.compile("(?i)([0-9,]+)\\s*(?:reviews?|条?评价)").matcher(ui.byId("lxl","reviews_count"));
         info.put("comments_count",reviews.find()?reviews.group(1).replace(",",""):"-1");

@@ -98,7 +98,7 @@ class TikTokCrawlerTest {
             }
         };
         var task=new com.phone.module.domain.VideoTags();task.setId(5559L);task.setTags("视频,基本信息,评论");
-        service.execute(DeviceProfiles.tiktokSerial(),"tiktok:same.user",task,"test-lock","test-token");
+        service.execute(DeviceProfiles.tiktokSerial(),"same.user",task,"test-lock","test-token");
         assertEquals("2",task.getStatus()); verify(tasks).updateVideoTags(task);
         verify(storage,atLeastOnce()).saveAccount(anyString(),eq("same.user"),argThat(profile -> "0".equals(profile.get("works_count"))));
         verify(storage,never()).saveVideo(anyString(),anyString(),anyMap());
@@ -122,7 +122,7 @@ class TikTokCrawlerTest {
         };
         System.setProperty("TIKTOK_WORKS_COUNT_SCROLL_WAIT_MS","0");
         var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
-        for(int i=0;i<5;i++){var row=new Video();row.setUid("tiktok:"+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
+        for(int i=0;i<5;i++){var row=new Video();row.setUid(""+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
         when(storage.videos("same.user")).thenReturn(saved);
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             var profile=crawler.account("same.user");assertEquals("5",profile.get("works_count"));assertEquals(source.equals("web")?"device_web_profile":"adb_complete_single_page_grid",profile.get("works_count_source"));
@@ -171,7 +171,7 @@ class TikTokCrawlerTest {
 
     @Test void anExistingOneHundredAndOneCompletedPostsEndAnUnknownOrLargerTask() throws Exception {
         var device=new FixtureDevice();device.stage="profile";var storage=mock(TikTokStorageService.class);List<Video> saved=new ArrayList<>();
-        for(int i=0;i<101;i++){var row=new Video();row.setUid("tiktok:"+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
+        for(int i=0;i<101;i++){var row=new Video();row.setUid(""+(1234567890123456789L+i));row.setJsonString("{\"comment_collection_finished\":true}");saved.add(row);}
         when(storage.videos("same.user")).thenReturn(saved);
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             var unknown=new LinkedHashMap<String,Object>();unknown.put("works_count","-1");
@@ -184,7 +184,7 @@ class TikTokCrawlerTest {
     @Test void zeroCommentVideoIgnoresOldCheckpointAndWritesOnlyFinalResult() throws Exception {
         var device = new FixtureDevice(); device.stage = "profile";
         TikTokStorageService storage = mock(TikTokStorageService.class);
-        Video saved = new Video(); saved.setUid("tiktok:1234567890123456789"); saved.setJsonString("{\"comments_complete\":true}");
+        Video saved = new Video(); saved.setUid("1234567890123456789"); saved.setJsonString("{\"comments_complete\":true}");
         when(storage.videos("same.user")).thenReturn(List.of(), List.of(saved));
         Files.writeString(directory.resolve("1234567890123456789_comments.json"),
                 "{\"comments\":[{\"nickname\":\"old run\",\"text\":\"must not resume\"}],\"complete\":false}");
@@ -329,7 +329,7 @@ class TikTokCrawlerTest {
     @Test void cumulativeSixVideoLimitDoesNotOpenDeviceOrAddSeventhVideo() throws Exception {
         var device = new FixtureDevice(); device.stage = "profile";
         List<Video> existing = new ArrayList<>();
-        for (int i = 0; i < 6; i++) { Video video = new Video(); video.setUid("tiktok:123456789012345678" + i); video.setJsonString("{\"comments_complete\":true}"); existing.add(video); }
+        for (int i = 0; i < 6; i++) { Video video = new Video(); video.setUid("123456789012345678" + i); video.setJsonString("{\"comments_complete\":true}"); existing.add(video); }
         TikTokStorageService storage = mock(TikTokStorageService.class);
         when(storage.videos("same.user")).thenReturn(existing);
         try (var crawler = new TikTokCrawler(device, DeviceProfiles.tiktokSerial(), directory)) {
@@ -375,7 +375,7 @@ class TikTokCrawlerTest {
         var storage=mock(TikTokStorageService.class);
         List<Video> rows=new ArrayList<>();
         for(int i=0;i<6;i++) {
-            Video row=new Video(); row.setUid("tiktok:123456789012345678"+i);
+            Video row=new Video(); row.setUid("123456789012345678"+i);
             row.setJsonString("{\"comments_complete\":false,\"comment_collection_finished\":true}"); rows.add(row);
         }
         when(storage.videos("same.user")).thenReturn(rows);
@@ -395,7 +395,7 @@ class TikTokCrawlerTest {
             }
         };
         device.stage="profile";
-        var storage=mock(TikTokStorageService.class); Video saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        var storage=mock(TikTokStorageService.class); Video saved=new Video();saved.setUid("1234567890123456789");
         when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             assertTrue(crawler.videos("same.user","前六条",Map.of("works_count","1"),storage).complete());
@@ -457,7 +457,7 @@ class TikTokCrawlerTest {
         };
         device.stage="profile"; device.partialComments=true;
         TikTokStorageService storage=mock(TikTokStorageService.class);
-        Video saved=new Video(); saved.setUid("tiktok:1234567890123456789"); saved.setJsonString("{\"comments_complete\":true}");
+        Video saved=new Video(); saved.setUid("1234567890123456789"); saved.setJsonString("{\"comments_complete\":true}");
         when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","1"),storage);
@@ -495,12 +495,12 @@ class TikTokCrawlerTest {
             crawler.collectComments(video,"1234567890123456789",local.storage,"same.user");
             assertEquals(true,video.get("comments_complete"));
             var row=(Map<String,Object>)((List<?>)video.get("comments")).get(0);
-            assertEquals("tiktok:image.user",row.get("user_uid"));assertEquals("visible_frame",row.get("media_capture_mode"));
+            assertEquals("image.user",row.get("user_uid"));assertEquals("visible_frame",row.get("media_capture_mode"));
             Path frame=directory.resolve(row.get("comment_image_path").toString().substring("/profile/".length()));
             assertEquals(100,javax.imageio.ImageIO.read(frame.toFile()).getWidth());
             local.storage.saveVideo(DeviceProfiles.tiktokSerial(),"same.user",video);
             var saved=local.jdbc.queryForMap("select comment_text,profile_text,user_uid from comment");
-            assertEquals("[图片/动图评论]",saved.get("comment_text"));assertEquals("tiktok:image.user",saved.get("user_uid"));
+            assertEquals("[图片/动图评论]",saved.get("comment_text"));assertEquals("image.user",saved.get("user_uid"));
             assertTrue(saved.get("profile_text").toString().contains(row.get("comment_image_path").toString()));
         }
     }
@@ -508,7 +508,7 @@ class TikTokCrawlerTest {
     @Test void shortShareLinkIsResolvedByTheDeviceBeforeSavingVideo() throws Exception {
         var device=new ShortLinkDevice();device.stage="profile";
         var storage=mock(TikTokStorageService.class);
-        var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        var saved=new Video();saved.setUid("1234567890123456789");
         when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             var result=crawler.videos("same.user","前六条",Map.of("works_count","1"),storage);
@@ -548,7 +548,7 @@ class TikTokCrawlerTest {
                     "<hierarchy><n text='"+link+"'/><n resource-id='app:id/cn1' text='0'/></hierarchy>":super.source();}
         };
         device.stage="profile";
-        var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("1234567890123456789");
         saved.setJsonString("{\"comment_collection_finished\":true}");
         when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
@@ -636,7 +636,7 @@ class TikTokCrawlerTest {
         var device=new ShortLinkDevice();device.stage="profile";
         device.canonical="https://www.tiktok.com/@another/"+media+"/1234567890123456789";
         var storage=mock(TikTokStorageService.class);
-        var saved=new Video();saved.setUid("tiktok:1234567890123456789");saved.setJsonString("{\"comment_collection_finished\":true}");
+        var saved=new Video();saved.setUid("1234567890123456789");saved.setJsonString("{\"comment_collection_finished\":true}");
         when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             var result=crawler.videos("same.user","评论,前六条",Map.of("works_count","1"),storage);
@@ -680,7 +680,7 @@ class TikTokCrawlerTest {
             var task=new com.phone.module.domain.VideoTags();task.setId(1L);task.setTags("评论,前六条");
             worker.execute(DeviceProfiles.tiktokSerial(),"same.user",task,"key","token");
             assertEquals("2",task.getStatus());assertEquals(2,rows.size());
-            assertEquals(List.of("tiktok:1234567890123456789","tiktok:1234567890123456790"),
+            assertEquals(List.of("1234567890123456789","1234567890123456790"),
                     rows.stream().map(Video::getUid).toList());
             assertEquals(1,device.videoIndex);
             verify(storage,times(2)).saveVideo(eq(DeviceProfiles.tiktokSerial()),eq("same.user"),anyMap());
@@ -697,7 +697,7 @@ class TikTokCrawlerTest {
             }
         };
         device.stage="profile";device.partialComments=true;
-        var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("1234567890123456789");
         saved.setJsonString("{\"comment_collection_finished\":true}");
         when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
@@ -719,7 +719,7 @@ class TikTokCrawlerTest {
                 return result;
             }
         };
-        device.stage="profile";var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("tiktok:1234567890123456789");
+        device.stage="profile";var storage=mock(TikTokStorageService.class);var saved=new Video();saved.setUid("1234567890123456789");
         when(storage.videos("same.user")).thenReturn(List.of(),List.of(saved));
         try(var crawler=new TikTokCrawler(device,DeviceProfiles.tiktokSerial(),directory)) {
             assertTrue(crawler.videos("same.user","前六条",Map.of("works_count","1"),storage).complete());

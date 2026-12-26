@@ -21,8 +21,10 @@ public class TikTokTaskRouter {
     @Before("execution(* com.phone.module.service.IRunLogService+.insertRunLog(..)) && args(log)")
     public void platformLog(RunLog log) {
         if (!DeviceProfiles.isTikTok(log.getDevId())) return;
+        log.setDouyinId(TikTokIdentity.unprefixed(log.getDouyinId()));
+        log.setUserId(TikTokIdentity.unprefixed(log.getUserId()));
         if (log.getType() != null) log.setType(log.getType().replace("抖音", "TikTok"));
-        if (log.getRuningDetail() != null) log.setRuningDetail(log.getRuningDetail().replace("抖音", "TikTok"));
+        if (log.getRuningDetail() != null) log.setRuningDetail(log.getRuningDetail().replace("抖音", "TikTok").replace("tiktok:place:", "").replace("tiktok:", ""));
     }
 
     @Around("execution(* com.phone.module.service.DouyinVideoService.asyncCrawlTask(..))")
@@ -50,9 +52,14 @@ public class TikTokTaskRouter {
         return null;
     }
 
-    @Before("execution(* com.phone.module.controller.VideoTagsController.add(..)) && args(task)")
+    @Before("(execution(* com.phone.module.controller.VideoTagsController.add(..)) || execution(* com.phone.module.controller.VideoTagsController.edit(..))) && args(task)")
     public void namespaceNewTask(VideoTags task) {
+        normalizeTask(task);
+    }
+
+    public static void normalizeTask(VideoTags task) {
         if (!DeviceProfiles.isTikTok(task.getDevId())) return;
+        if(task.getUserId()!=null)task.setUserId(Stream.of(task.getUserId().split(",")).map(String::trim).map(TikTokIdentity::unprefixed).collect(Collectors.joining(",")));
         boolean location=task.getTags()!=null && task.getTags().contains("地址");
         if (task.getDouyinId() != null && !task.getDouyinId().isBlank()) task.setDouyinId(namespace(task.getDouyinId(),location));
         else if (task.getUserId() != null && !task.getUserId().isBlank()) task.setUserId(namespace(task.getUserId(),location));
