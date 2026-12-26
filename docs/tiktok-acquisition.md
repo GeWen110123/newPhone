@@ -2,11 +2,13 @@
 
 ## 日常使用
 
-沿用现有“人员信息获取”页面，设备选择 `192.168.0.27:5555`，账号填写 `yua_mikami` 或 `@yua_mikami`，勾选 `视频,基本信息,评论,前六条`。设备决定平台，新增账号自动保存为 `tiktok:yua_mikami`。其他设备继续使用原抖音分支。
+沿用现有“人员信息获取”页面，设备选择 `192.168.0.27:5555`，账号填写 `yua_mikami` 或 `@yua_mikami`，勾选 `视频,基本信息,评论,前六条`。设备决定平台，新增账号保存为原始值 `yua_mikami`。账号、作品、评论关联、地址、任务及运行日志不再添加 `tiktok:` 或 `tiktok:place:` 前缀；旧格式输入仍可识别。其他设备继续使用原抖音分支。
 
 5558 是 `video_tags` 人员任务主键。该行的状态与 `run_log` 中的开始、进度、结束日志分开保存；不能根据手工设置的状态 2 判断实际采集成功。当前验收通过原来的 `DouyinVideoService.asyncCrawlTask` 异步入口派发，再由 TikTok 专用切面选择采集实现。日志中同设备的“抖音”文字自动替换为“TikTok”。
 
-数据继续进入现有 MySQL `phone` 库的 `account`、`video`、`comment` 业务表，设备为该地址对应的设备 ID 7。可在原有账号、作品、评论和运行日志页面按 `tiktok:yua_mikami` 检索。视频 UID 为 `tiktok:作品ID`，录屏与图片放在 `phone.profile/tiktok/`。
+数据继续进入现有 MySQL `phone` 库的 `account`、`video`、`comment` 业务表，设备为该地址对应的设备 ID 7。可在原有账号、作品、评论和运行日志页面按 `yua_mikami` 检索。视频 UID 使用原始作品 ID，评论者 `user_uid` 使用原始账号。平台保留在设备配置及 JSON 的 `platform` 字段中，录屏与图片继续放在 `phone.profile/tiktok/`。
+
+原始值存储回归日志为 `target/tiktok-raw-storage-full-tests.log`：151 项，148 通过、3 项实机条件测试默认跳过；最终任务字段归一化定向测试 3 项通过，日志为 `target/tiktok-raw-storage-final-tests.log`。真实 Mapper/H2 验证了账号、地址作品、评论关联、重复入库和地址空昵称；保留评论正文、URL 和文件路径中的原始文本。新版后端包为 `target/tiktok-release/phone.jar`，构建日志为 `target/tiktok-raw-storage-package.log`。此次验证未启动设备采集或批量修改生产历史数据。
 
 文件分类和命名沿用抖音结构，仅将采集根目录隔离到 `tiktok/`：
 
@@ -36,10 +38,10 @@ douyin_output/
 
 已有查询接口（沿用原登录鉴权）：
 
-- `/module/VideoTags/list?devId=192.168.0.27:5555&douyinId=tiktok:yua_mikami`
-- `/module/account/list?douyinId=tiktok:yua_mikami`
-- `/module/video/list?douyinId=tiktok:yua_mikami`
-- `/module/RunLog/list?devId=192.168.0.27:5555&douyinId=tiktok:yua_mikami`
+- `/module/VideoTags/list?devId=192.168.0.27:5555&douyinId=yua_mikami`
+- `/module/account/list?douyinId=yua_mikami`
+- `/module/video/list?douyinId=yua_mikami`
+- `/module/RunLog/list?devId=192.168.0.27:5555&douyinId=yua_mikami`
 
 也可 POST `/module/tiktok/tasks`，请求体 `{"douyinId":"yua_mikami","tags":"视频,基本信息,评论,前六条"}`；省略设备时默认上述 TikTok 地址。
 
@@ -86,7 +88,7 @@ douyin_output/
 
 ### TikTok 地点任务
 
-设备选择 `192.168.0.27:5555`，任务类型包含“地址”，目标填写 `SENSO-JI`；系统保存为 `tiktok:place:SENSO-JI`。也可用 `Tokyo|SENSO-JI` 区分任务名称，搜索使用最后一段。地点与账号分开命名，沿用原有 `account`、`address_video`、`comment` 表，不新增业务表，不修改抖音采集实现。
+设备选择 `192.168.0.27:5555`，任务类型包含“地址”，目标填写 `SENSO-JI`；系统按原始名称 `SENSO-JI` 保存。也可用 `Tokyo|SENSO-JI` 区分任务名称，搜索使用最后一段。地址 JSON 的 `nickname` 固定为 `""`，名称保存在 `address`，与前端地址展示判断一致。沿用原有 `account`、`address_video`、`comment` 表，不新增业务表，不修改抖音采集实现。旧数据不会因部署自动批量改名；以下历史验收记录保留当时的存储格式。
 
 地址入口使用搜索的 **Top** 视频结果：搜索 `SENSO-JI` → 选择 Top → 打开视频 → 核对视频内实际地址标签 → 点击匹配的地址栏 → 再核对详情名称及资料。不会再通过 Places 搜索卡片进入详情。标题、文案或搜索词相同不能代替地址栏核验；地址不符、没有地址标签、跳转到其他地点或详情没有资料时，返回 Top 继续检查其他视频。缩略图没有无障碍节点时，只在已确认查询词及 Top 分类的两列视频区域探测，进入视频后仍核验地址标签。
 

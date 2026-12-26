@@ -107,4 +107,30 @@ class TikTokUiTest {
                 + "<n resource-id='com.zhiliaoapp.musically:id/d0g' text='Clipped row'/></row></hierarchy>");
         assertTrue(TikTokCrawler.parseComments(ui).isEmpty());
     }
+
+    @Test void readsImageCommentAndTextReplyWithoutUsingLikeButtonAsItsBody() {
+        var ui=new TikTokUi("<hierarchy><row><n resource-id='x:id/title' text='Image user'/>"
+                +"<frame><frame><n class='android.widget.ImageView' resource-id='x:id/cnt' bounds='[89,817][239,967]'/></frame></frame>"
+                +"<n class='android.widget.Button' resource-id='x:id/is3' content-desc='Like or undo like'/>"
+                +"<n resource-id='x:id/cqa' text='10-21'/><n text='Reply'/></row>"
+                +"<row><n resource-id='x:id/title' text='Reply user'/><n resource-id='x:id/d0g' text='🥰'/><n resource-id='x:id/cqa' text='10-21'/></row></hierarchy>");
+        var rows=TikTokCrawler.parseComments(ui);assertEquals(2,rows.size());
+        assertEquals("[图片/动图评论]",rows.get(0).get("text"));assertEquals("Image user",rows.get(0).get("nickname"));
+        assertEquals("image_or_gif",rows.get(0).get("media_type"));assertEquals("🥰",rows.get(1).get("text"));
+    }
+
+    @Test void accessibilityActionsCannotCreateACommentWithoutABody() {
+        var ui=new TikTokUi("<hierarchy><row><n class='android.widget.Button' text='User'/>"
+                +"<n class='android.widget.Button' resource-id='x:id/is3' content-desc='Like or undo like'/>"
+                +"<n class='android.widget.TextView' text='10-21'/><n text='Reply'/></row></hierarchy>");
+        assertTrue(TikTokCrawler.parseComments(ui).isEmpty());
+    }
+
+    @Test void textAndImageInTheSameCommentRemainOneRow() {
+        var ui=new TikTokUi("<hierarchy><row><n resource-id='x:id/title' text='User'/><n resource-id='x:id/d0g' text='Caption'/>"
+                +"<frame><n class='android.widget.ImageView' resource-id='x:id/cnt' bounds='[89,817][239,967]'/></frame>"
+                +"<n resource-id='x:id/cqa' text='10-21'/></row></hierarchy>");
+        var rows=TikTokCrawler.parseComments(ui);assertEquals(1,rows.size());assertEquals("Caption",rows.get(0).get("text"));
+        assertEquals("image_or_gif",rows.get(0).get("media_type"));
+    }
 }

@@ -2,7 +2,7 @@ package com.phone.adb;
 
 import java.text.Normalizer;
 
-/** Location names are not usernames; keep their own namespace and display spelling. */
+/** Location names preserve their display spelling and accept legacy prefixed input. */
 public final class TikTokLocationIdentity {
     private TikTokLocationIdentity() { }
     public static String name(String input) {
@@ -15,6 +15,6 @@ public final class TikTokLocationIdentity {
         return value;
     }
     public static String query(String value){String name=name(value),query=name.substring(name.lastIndexOf('|')+1).trim();if(query.isBlank())throw new IllegalArgumentException("地点名称不能为空");return query;}
-    public static String key(String value){return "tiktok:place:"+name(value);}
+    public static String key(String value){return name(value);}
     public static boolean matches(String first,String second){return first!=null && !first.isBlank() && name(first).equalsIgnoreCase(query(second));}
 }

@@ -113,6 +113,18 @@ class DataExportTest {
         }
     }
 
+    @Test void exportsAnArchivedImageCommentFrameWithItsAuthor() throws Exception {
+        account("图片评论发布者","{}");Files.writeString(output.resolve("评论图片.png"),"original-visible-frame");
+        jdbc.update("insert into video(uid,douyin_id) values(?,?)","image-video","图片评论发布者");
+        jdbc.update("insert into comment(uid,user_uid,comment_text,profile_text) values(?,?,?,?)","image-video","tiktok:image.user","[图片/动图评论]",
+                "{\"id\":\"image.user\",\"comment_image_path\":\"/profile/评论图片.png\"}");
+        try(var archive=service.exportPerson("图片评论发布者")){
+            var entries=unzip(Files.readAllBytes(archive.getPath()));var manifest=tree(entries,"manifest.json");
+            var image=findFile(manifest,"/profile/评论图片.png");assertEquals("EXPORTED",image.path("status").asText());
+            assertEquals("original-visible-frame",new String(entries.get(image.path("entry").asText()),StandardCharsets.UTF_8));
+        }
+    }
+
     @Test void addressIncludesEveryVideoFromSamePublisherAndRelatedPeopleOnly() throws Exception {
         account("发布者", "{\"nickname\":\"发布者\"}");
         account("其他地址发布者", "{}");

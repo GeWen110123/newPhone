@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 
-/** 沿用账号/视频/评论业务表，所有关联 ID 加 tiktok: 前缀。 */
+/** 沿用账号/视频/评论业务表与原始 ID 格式，平台信息保存在元数据。 */
 @Service
 public class TikTokStorageService {
     private final IAccountService accounts;
@@ -40,22 +40,26 @@ public class TikTokStorageService {
             throw new IllegalArgumentException("TikTok 页面用户名与任务不一致");
         }
         String key = TikTokIdentity.accountKey(username);
-        writeAccount(serial,key,info,videos.countVideos(key));
+        Map<String,Object> snapshot=new LinkedHashMap<>(info);snapshot.put("id",key);
+        writeAccount(serial,key,snapshot,videos.countVideos(key));
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void saveLocation(String serial,String place,Map<String,Object> info) {
         if(!TikTokLocationIdentity.matches(String.valueOf(info.get("address")),place))throw new IllegalArgumentException("地点信息与目标不一致");
         String key=TikTokLocationIdentity.key(place);
-        writeAccount(serial,key,info,addressVideos.countAddressVideos(key));
+        Map<String,Object> snapshot=new LinkedHashMap<>(info);
+        snapshot.put("id",key);snapshot.put("nickname","");
+        writeAccount(serial,key,snapshot,addressVideos.countAddressVideos(key));
     }
 
     private void writeAccount(String serial,String key,Map<String,Object> info,long count) {
         Account query = new Account(); query.setDouyinId(key);
         List<Account> previous = accounts.selectAccountList(query);
+        for(Account existing:previous)requireOwned(existing.getDevId(),existing.getJsonString(),serial);
         Account account = new Account();
         account.setDouyinId(key); account.setDevId(serial);
-        Map<String, Object> snapshot = new LinkedHashMap<>(info);
+        Map<String, Object> snapshot = TikTokIdentity.snapshot(info);
         snapshot.put("platform", "tiktok");
         snapshot.put("video_count",count);
         account.setJsonString(JSON.toJSONString(snapshot));
@@ -76,10 +80,12 @@ public class TikTokStorageService {
 
     @Transactional(rollbackFor = Exception.class)
     public void saveLocationVideo(String serial,String place,Map<String,Object> captured) throws Exception {
+        captured=TikTokIdentity.snapshot(captured);
         String key=TikTokLocationIdentity.key(place),uid=TikTokIdentity.videoKey(String.valueOf(captured.get("raw_id")));
         String suppliedAuthor=Objects.toString(captured.get("author"),"");
         String author=suppliedAuthor.isBlank()?"":TikTokIdentity.username(suppliedAuthor);
         AddressVideo old=addressVideos.selectAddressVideo(uid,key),row=new AddressVideo();
+        if(old!=null)requireOwned(old.getDevId(),old.getJsonString(),serial);
         row.setUid(uid);row.setAddress(key);row.setDouyinId(author.isBlank()?null:TikTokIdentity.accountKey(author));row.setDevId(serial);
         row.setVideoIndex(old==null?((Number)captured.get("video_index")).longValue():old.getVideoIndex());
         row.setImagePath((String)captured.get("screenshot_path"));row.setVideoPath((String)captured.get("video_path"));row.setJsonPath((String)captured.get("json_path"));
@@ -89,7 +95,7 @@ public class TikTokStorageService {
         for(var alias:Map.of("likes_count","likes","comments_count","comments","share_count","shares","collect_count","collects").entrySet())
             if(captured.get(alias.getKey())!=null)metadata.put(alias.getValue(),captured.get(alias.getKey()));
         metadata.put("platform","tiktok");metadata.put("uid",uid);metadata.put("place_key",key);
-        row.setJsonString(JSON.toJSONString(metadata));
+        row.setJsonString(JSON.toJSONString(TikTokIdentity.snapshot(metadata)));
         if(captured.containsKey("comments")) {
             Map<String,Object> comments=new LinkedHashMap<>();
             if(old!=null && old.getContent()!=null && old.getContent().startsWith("["))for(Object item:JSON.parseArray(old.getContent()))comments.put(JSON.toJSONString(item),item);
@@ -124,8 +130,10 @@ public class TikTokStorageService {
 
     @Transactional(rollbackFor = Exception.class)
     public void saveVideo(String serial, String username, Map<String, Object> captured) throws Exception {
+        captured=TikTokIdentity.snapshot(captured);
         String uid = TikTokIdentity.videoKey(String.valueOf(captured.get("raw_id")));
         Video old = videos.selectVideoByUId(uid);
+        if(old!=null)requireOwned(old.getDevId(),old.getJsonString(),serial);
         Video video = new Video();
         video.setUid(uid); video.setDouyinId(TikTokIdentity.accountKey(username)); video.setDevId(serial);
         video.setVideoIndex(old != null ? old.getVideoIndex() : ((Number) captured.get("video_index")).longValue());
@@ -143,7 +151,7 @@ public class TikTokStorageService {
             if (captured.get(field.getKey()) != null) metadata.put(field.getValue(), captured.get(field.getKey()));
         }
         metadata.put("platform", "tiktok"); metadata.put("uid", uid);
-        video.setJsonString(JSON.toJSONString(metadata));
+        video.setJsonString(JSON.toJSONString(TikTokIdentity.snapshot(metadata)));
         if (captured.containsKey("comments")) {
             Map<String, Object> unique = new LinkedHashMap<>();
             if (old != null && old.getContent() != null && old.getContent().startsWith("[")) {
@@ -174,10 +182,18 @@ public class TikTokStorageService {
         JSONObject metadata = video.getJsonString() == null ? new JSONObject() : JSON.parseObject(video.getJsonString());
         if (options.contains("视频") && !TikTokRecordingIntegrity.complete(video)) return false;
         if (options.contains("评论") && !metadata.getBooleanValue("comment_collection_finished") && !metadata.getBooleanValue("comments_complete")) return false;
-        return video.getUid() != null && video.getUid().startsWith("tiktok:");
+        try {TikTokIdentity.videoKey(video.getUid());return true;}
+        catch(IllegalArgumentException error){return false;}
     }
 
     private static void requireWrite(int affected) {
         if (affected != 1) throw new IllegalStateException("TikTok 数据写入失败，影响行数=" + affected);
+    }
+
+    private static void requireOwned(String device,String metadata,String serial) {
+        if(Objects.equals(device,serial))return;
+        try{if(metadata!=null && "tiktok".equals(JSON.parseObject(metadata).getString("platform")))return;}
+        catch(RuntimeException ignored){ }
+        throw new IllegalStateException("原始 ID 已存在其他来源的数据，保留原数据并停止该次写入");
     }
 }

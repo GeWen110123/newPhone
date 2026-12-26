@@ -63,7 +63,12 @@ public class CommentArchiveService {
             c.setRealName(node.path("real_name").asText()); c.setSignature(node.path("signature").asText());
             c.setFansCount(node.path("fans_count").asText()); c.setFollowCount(node.path("follow_count").asText());
             c.setLikesCount(node.path("likes_count").asText()); c.setWorksCount(node.path("works_count").asText());
-            c.setProfileText(node.path("profile_text").asText()); c.setIpLocation(node.path("ip_location").asText());
+            String profileText=node.path("profile_text").asText();
+            if(!node.path("comment_image_path").asText().isBlank()) {
+                JsonNode profile=profileText.isBlank()?mapper.createObjectNode():mapper.readTree(profileText);
+                if(profile instanceof ObjectNode object){object.put("comment_image_path",node.path("comment_image_path").asText());profileText=mapper.writeValueAsString(object);}
+            }
+            c.setProfileText(profileText); c.setIpLocation(node.path("ip_location").asText());
             c.setRegion(node.path("region").asText()); c.setTouxiang(node.path("touxiang").asText());
             c.setZhuye(node.path("zhuye").asText()); c.setCommentText(node.path("text").asText());
             c.setReplyTo(node.path("replyTo").asText()); c.setCommentTime(node.path("time").asText());
