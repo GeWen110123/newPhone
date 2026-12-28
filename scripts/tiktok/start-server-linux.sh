@@ -14,10 +14,14 @@ export TIKTOK_COMMENT_MAX_HEAP_MB=300
 export TIKTOK_ACCOUNT_SESSION_MINUTES=0
 export TIKTOK_BATCH_MAX_VIDEOS=0
 export DOUYIN_OUTPUT="${DOUYIN_OUTPUT:-/srv/phone/output}"
+export TIKTOK_SCHEDULER_ENABLED="${TIKTOK_SCHEDULER_ENABLED:-true}"
+# Set WITH_DOUYIN=true to retain the main service's Douyin device/runtime settings.
+if [[ "${WITH_DOUYIN:-false}" != true ]]; then
 export DOUYIN_SCHEDULER_DEVICE_ID="$TIKTOK_SERIAL"
-export DOUYIN_SCHEDULER_ENABLED=true
 export DOUYIN_MAINTENANCE_ENABLED=false
 export DOUYIN_EMULATOR_ENABLED=false
+fi
+export DOUYIN_SCHEDULER_ENABLED=true
 "$ADB_PATH" connect "$TIKTOK_SERIAL"
 test "$("$ADB_PATH" -s "$TIKTOK_SERIAL" get-state)" = device
 "$ADB_PATH" -s "$TIKTOK_SERIAL" shell pm path "$TIKTOK_APP_PACKAGE"

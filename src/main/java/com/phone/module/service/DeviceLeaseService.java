@@ -35,6 +35,8 @@ public class DeviceLeaseService {
         return "douyin:device:lock:" + deviceId;
     }
 
+    public boolean isHeld(String key) { return !Boolean.FALSE.equals(redis.hasKey(key)); }
+
     public String acquire(String key) {
         String token = UUID.randomUUID().toString();
         // Renew while alive; an abruptly stopped JVM must not block this device for long.

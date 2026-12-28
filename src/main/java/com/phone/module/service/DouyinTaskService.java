@@ -9,7 +9,6 @@ import io.appium.java_client.MobileElement;
 import io.appium.java_client.android.AndroidDriver;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,8 +49,14 @@ public class DouyinTaskService {
     // =====================================================
     // ⭐ 改写 runTask —— 自动检测设备在线和授权状态
     // =====================================================
-    @Async
+    @Autowired
+    private CollectionTaskExecutor collectionExecutor;
+
     public void runTask(String devId, String accountName) {
+        collectionExecutor.submit(devId,()->executeProfileTask(devId,accountName));
+    }
+
+    private void executeProfileTask(String devId, String accountName) {
 
         String lockKey = DeviceLeaseService.key(devId);
         String token = deviceLeases.acquire(lockKey);
