@@ -15,8 +15,9 @@ import java.util.stream.Stream;
 @Component
 public class TikTokTaskRouter {
     private final TikTokTaskService tiktok;
+    private final CollectionTaskExecutor executor;
 
-    public TikTokTaskRouter(TikTokTaskService tiktok) { this.tiktok = tiktok; }
+    public TikTokTaskRouter(TikTokTaskService tiktok,CollectionTaskExecutor executor) { this.tiktok = tiktok;this.executor=executor; }
 
     @Before("execution(* com.phone.module.service.IRunLogService+.insertRunLog(..)) && args(log)")
     public void platformLog(RunLog log) {
@@ -32,7 +33,7 @@ public class TikTokTaskRouter {
         Object[] args = invocation.getArgs();
         String serial = (String) args[0];
         if (!DeviceProfiles.isTikTok(serial)) return invocation.proceed();
-        tiktok.execute(serial, (String) args[1], (VideoTags) args[2], (String) args[3], (String) args[4]);
+        executor.submit(serial,()->tiktok.execute(serial, (String) args[1], (VideoTags) args[2], (String) args[3], (String) args[4]));
         return null;
     }
 
@@ -48,7 +49,7 @@ public class TikTokTaskRouter {
     public Object routeAccount(ProceedingJoinPoint invocation) throws Throwable {
         Object[] args = invocation.getArgs();
         if (!DeviceProfiles.isTikTok((String) args[0])) return invocation.proceed();
-        tiktok.account((String) args[0], (String) args[1]);
+        executor.submit((String)args[0],()->tiktok.account((String) args[0], (String) args[1]));
         return null;
     }
 

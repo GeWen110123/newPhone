@@ -28,7 +28,6 @@ import org.openqa.selenium.By;
 import org.openqa.selenium.Dimension;
 import org.openqa.selenium.Rectangle;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -88,8 +87,14 @@ public class DouyinVideoService {
     @Autowired
     private DeviceLeaseService deviceLeases;
 
-    @Async
+    @Autowired
+    private CollectionTaskExecutor collectionExecutor;
+
     public void asyncCrawlTask(String devId, String accountName, VideoTags tags, String lockKey, String token) {
+        collectionExecutor.submit(devId,()->executeCrawlTask(devId,accountName,tags,lockKey,token));
+    }
+
+    private void executeCrawlTask(String devId, String accountName, VideoTags tags, String lockKey, String token) {
         RunLog runLog = new RunLog();
         runLog.setDevId(devId);
         runLog.setDouyinId(accountName);

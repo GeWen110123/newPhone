@@ -40,7 +40,7 @@ class TikTokIsolationTest {
         when(original.crawlSingleAccount("emulator-5554", "same.user", "视频,评论", "地点")) .thenReturn(expected);
         AspectJProxyFactory factory = new AspectJProxyFactory(original);
         factory.setProxyTargetClass(true);
-        factory.addAspect(new TikTokTaskRouter(tiktok));
+        factory.addAspect(new TikTokTaskRouter(tiktok,TikTokTestExecutors.direct()));
         DouyinVideoService proxy = factory.getProxy();
         assertSame(expected, proxy.crawlSingleAccount("emulator-5554", "same.user", "视频,评论", "地点"));
         verify(original).crawlSingleAccount("emulator-5554", "same.user", "视频,评论", "地点");
@@ -55,7 +55,7 @@ class TikTokIsolationTest {
         TikTokTaskService tiktok = mock(TikTokTaskService.class);
         AspectJProxyFactory factory = new AspectJProxyFactory(original);
         factory.setProxyTargetClass(true);
-        factory.addAspect(new TikTokTaskRouter(tiktok));
+        factory.addAspect(new TikTokTaskRouter(tiktok,TikTokTestExecutors.direct()));
         DouyinVideoService proxy = factory.getProxy();
         VideoTags task = new VideoTags();
         String serial = DeviceProfiles.tiktokSerial();
@@ -65,7 +65,7 @@ class TikTokIsolationTest {
     }
 
     @Test void taskNormalizationChangesOnlyTikTokRequests() {
-        var router = new TikTokTaskRouter(mock(TikTokTaskService.class));
+        var router = new TikTokTaskRouter(mock(TikTokTaskService.class),TikTokTestExecutors.direct());
         VideoTags douyin = new VideoTags(); douyin.setDevId("emulator-5554"); douyin.setDouyinId("same.user");
         router.namespaceNewTask(douyin);
         assertEquals("same.user", douyin.getDouyinId());

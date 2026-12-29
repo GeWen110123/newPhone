@@ -54,9 +54,9 @@ class TikTokRawStorageTest {
         TikTokTaskRouter.normalizeTask(task);assertEquals("SENSO-JI",task.getDouyinId());
         assertEquals("parent,任务列表",task.getUserId());
         var log=new RunLog();log.setDevId(DeviceProfiles.tiktokSerial());log.setDouyinId("tiktok:place:SENSO-JI");log.setUserId("tiktok:publisher");log.setRuningDetail("启动抖音获取tiktok:place:SENSO-JI数据");
-        new TikTokTaskRouter(mock(TikTokTaskService.class)).platformLog(log);
+        new TikTokTaskRouter(mock(TikTokTaskService.class),TikTokTestExecutors.direct()).platformLog(log);
         assertEquals("SENSO-JI",log.getDouyinId());assertEquals("publisher",log.getUserId());assertEquals("启动TikTok获取SENSO-JI数据",log.getRuningDetail());
-        log.setDevId("emulator-5554");log.setDouyinId("tiktok:literal");new TikTokTaskRouter(mock(TikTokTaskService.class)).platformLog(log);
+        log.setDevId("emulator-5554");log.setDouyinId("tiktok:literal");new TikTokTaskRouter(mock(TikTokTaskService.class),TikTokTestExecutors.direct()).platformLog(log);
         assertEquals("tiktok:literal",log.getDouyinId());
     }
 }

@@ -104,9 +104,15 @@ douyin_output/
 
 部署新的 `target/tiktok-release/phone.jar`，配置示例见 `scripts/tiktok/server-192.168.0.61.env.example`。Windows 使用同一启动脚本，显式指定该服务器自己的 `-AdbPath`、`-JavaHome`、`-Ffmpeg`、`-Ffprobe`、`-OutputRoot` 和 `-Jar`；Linux 可参考 `scripts/tiktok/start-server-linux.sh`。
 
-现有主服务同时调度抖音设备时，沿用原 `DOUYIN_*` 配置，仅增加 `TIKTOK_*` 参数；如原来限定了调度设备列表，将 `192.168.0.27:5555` 追加到原列表。上述启动脚本默认是本次单设备测试/专用 TikTok 进程，不能直接用其设备过滤配置覆盖现有抖音设备列表。
+同一后端可同时运行抖音和 TikTok。两边分别使用 `douyin-collection-*`、`tiktok-collection-*` 执行线程池；TikTok 使用独立的 `tiktok-dispatch` 定时线程，抖音搜索配额冷却、设备熔断和原维护任务不会阻止 TikTok 派发。任务锁仍按完整 ADB 设备地址区分，同一设备一次仅允许一个任务，跨后端实例也保持互斥。线程池满时拒绝提交并释放未交接的设备锁，不在调度线程或 HTTP 请求线程里执行采集。
 
-主服务器上安装 JDK 21、ADB platform-tools、FFmpeg/ffprobe，沿用项目数据库和 Redis 凭据，不把密码写入示例。服务器只连接 `192.168.0.27:5555`，不启动本地模拟器，不需要连接本机 5037，也不需要远程 Appium。
+同时运行时设置 `DOUYIN_SCHEDULER_ENABLED=true`、`TIKTOK_SCHEDULER_ENABLED=true`。`DOUYIN_SCHEDULER_DEVICE_ID` 仅过滤抖音设备，填已有抖音设备地址列表，或留空以处理所有抖音设备；TikTok 使用 `TIKTOK_SERIAL=192.168.0.27:5555`。不要把抖音设备过滤配置只设为 TikTok 地址，否则没有符合过滤条件的抖音任务。`DOUYIN_COLLECTION_THREADS` 默认 50（沿用原核心线程数），`TIKTOK_COLLECTION_THREADS` 默认 1；每台设备仍受各自设备锁约束。TikTok 调度间隔 `TIKTOK_SCHEDULER_INTERVAL_MS` 默认 60000，可独立启停；关闭 TikTok 调度器仍可通过手动入口提交任务。
+
+Windows 可使用 `scripts/Start-TikTokServer.ps1 -WithDouyin`，按原环境传入 JDK、ADB、FFmpeg、输出目录和 JAR 路径；可加 `-DouyinDevices '抖音设备地址1,抖音设备地址2'` 限定抖音设备。此模式保留已有抖音模拟器/Appium 运行配置。Linux 设置 `WITH_DOUYIN=true` 后运行 `scripts/tiktok/start-server-linux.sh`，并保留现有抖音设备配置。默认启动脚本仍用于 TikTok 专用进程；`-TaskId` 单项验收模式关闭两边自动调度，避免测试后继续启动其他任务。
+
+平台并行验证：`target/tiktok-concurrency-full-tests.log` 共 168 项，165 通过、3 项默认实机条件测试跳过。真实线程池与 AOP 入口验证了通用线程池被占用时两平台仍能同时启动、任一方可先结束、手动资料请求使用对应平台线程、线程池满时不回退到调用线程、抖音冷却与熔断不影响 TikTok、双后端设备锁互斥、派发拒绝恢复待执行且不消耗重试次数。最终独立调度时钟和配置开关验证 13 项全部通过，日志为 `target/tiktok-concurrency-scheduler-final-tests.log`；包含原定时工作被阻塞时 TikTok 自有调度时钟仍触发。测试使用模拟采集服务与租约，没有操作真实设备或生产任务。Windows/Linux 启动脚本语法检查通过；`target/tiktok-release/phone.jar` 已重新构建，构建日志为 `target/tiktok-concurrency-package.log`，61 尚未在本轮部署重启。
+
+主服务器上安装 JDK 21、ADB platform-tools、FFmpeg/ffprobe，沿用项目数据库和 Redis 凭据，不把密码写入示例。TikTok 分支连接 `192.168.0.27:5555`，不启动本地模拟器，不需要连接节点电脑的 5037，也不需要远程 Appium；并行运行的抖音分支继续使用其已有设备及 Appium 配置。
 
 192.168.0.61 无需访问 TikTok 外网。分享短链接通过 ADB 发到 0.27 的模拟器，使用模拟器网络解析跳转后返回真实作品链接；服务端不再自行请求 TikTok 短链。每次跳转只接受 TikTok HTTPS 地址，返回后仍确认真实作品 ID，发布者与任务账号不一致时继续采集当前作品。默认 ADB 模式复用页面读取连接；可选 Appium 模式使用不连接 UiAutomation 的独立设备命令，避免抢占 Appium 会话。设备端解析失败时，日志明确标注“确认作品 ID 失败：分享短链接解析异常（模拟器设备网络）”，不再只有裸露的连接超时文字。
 

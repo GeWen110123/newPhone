@@ -79,7 +79,7 @@ class TikTokLocationTest {
     }
     @Test void namespaceRoutingAcceptsHyphenatedLocationsOnTheTikTokDevice(){
         var task=new VideoTags();task.setDevId(DeviceProfiles.tiktokSerial());task.setTags("地址,视频,评论");task.setDouyinId("SENSO-JI");
-        new TikTokTaskRouter(mock(TikTokTaskService.class)).namespaceNewTask(task);assertEquals("SENSO-JI",task.getDouyinId());
+        new TikTokTaskRouter(mock(TikTokTaskService.class),TikTokTestExecutors.direct()).namespaceNewTask(task);assertEquals("SENSO-JI",task.getDouyinId());
     }
     @Test void unidentifiedPublisherAndLocalIdStillKeepLocationVideoAndComments() throws Exception {
         try(var local=new TikTokLocalStore(directory.resolve("unknown-publisher"))) {

@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phone.common.core.redis.RedisCache;
 import com.phone.adb.SearchGuard;
 import com.phone.adb.DeviceHealthGuard;
+import com.phone.adb.DeviceProfiles;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -68,7 +69,7 @@ public class ScheduledTask {
 
     private boolean includesDevice(VideoTags task) {
         Set<String> scope = deviceScope();
-        return scope.isEmpty() || scope.contains(task.getDevId());
+        return !DeviceProfiles.isTikTok(task.getDevId()) && (scope.isEmpty() || scope.contains(task.getDevId()));
     }
 
     @Autowired
