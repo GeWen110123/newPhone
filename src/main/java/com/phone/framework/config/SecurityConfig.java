@@ -100,6 +100,8 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter
                 .authorizeRequests()
                 // 对于登录login 注册register 验证码captchaImage 允许匿名访问
                 .antMatchers("/login", "/register", "/captchaImage").anonymous()
+                // File access is validated by the export controller's short-lived, single-use download ticket.
+                .antMatchers(HttpMethod.GET, "/module/export/tasks/*/file").permitAll()
                 .antMatchers(
                         HttpMethod.GET,
                         "/",

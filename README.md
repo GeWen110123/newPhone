@@ -257,6 +257,10 @@ DOUYIN_SCHEDULER_ENABLED=false
 
 Windows 上模拟器采集的调整记录见 [模拟器采集接入](docs/douyin-emulator.md)。
 
+## 数据导出
+
+采集工作台新增异步导出模块，支持抖音/TikTok 的账号及地址全量数据、单个 `data.json`、`videos/` 和 `images/`，生成 ZIP 后在页面查看进度并下载。范围、接口、存储与验证说明见 [数据导出模块](docs/data-export.md)。
+
 ## 本次剥离
 
 已移除前端、代码生成、系统监控、Swagger、Druid 双数据源、旧的多模块 Maven 壳、无引用的 Flask/IP 地理库工具和启动时强制设备处理逻辑。旧工程完整内容保存在工作区同级的 `phone-legacy-backup-20260920` 目录中，便于回溯。
